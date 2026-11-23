@@ -1,7 +1,7 @@
 # Development State
 
 Stage: objective-complete
-Candidate: d6eebea9ba0a01eb90995c457de4e662928fb667
+Candidate: 0f5e48ae205f4e2d05c2475856e2dfb726498fa8
 Work base: d50843ed885317170ec2ce8c70fdd953395dac60
 
 ## Active work
@@ -14,6 +14,6 @@ None.
 
 ## Evidence
 
-型チェック、テスト91件、Rustテスト14件、UI回帰209件成功。Browser版のファイルアクセスに非対応のWebKitは該当17件をスキップした。Publish後の独立したC#プロジェクトで、マスター値・参照セル・直接値を6、6、3と読めた。行メニューの終了待ちを修正後、対象テストをChromium・WebKitで各3回確認した。
+型チェック、単体テスト93件、UI回帰211件が成功した。WebKitのファイルアクセス非対応による17件はスキップ。36件のマスター値で追加行フォーカス、ドラッグ移動、検索、問題セルへの移動、利用セルへの移動、削除後の自動採番を確認した。
 
-[PR #8](https://github.com/kamahir0/masterdata/pull/8)を作成し、検証対象コミットの[PR側CI](https://github.com/kamahir0/masterdata/actions/runs/44880471252)と[push側CI](https://github.com/kamahir0/masterdata/actions/runs/44880468284)でLinux・macOS・Windowsの全ジョブ成功を確認した。
+[PR #8](https://github.com/kamahir0/masterdata/pull/8)の修正コミットで[PR側CI](https://github.com/kamahir0/masterdata/actions/runs/45114710324)と[push側CI](https://github.com/kamahir0/masterdata/actions/runs/45114706274)のLinux・macOS・Windows全ジョブが成功した。

@@ -27,6 +27,21 @@ export function sameShape(a: Field, b: Field) {
 }
 export const isMasterRef = (value: Data) =>
   isObject(value) && Object.hasOwn(value, "$masterValue");
+export function masterUsages(snapshot: Snapshot, definition: string) {
+  const usages: { source: Source; row: number; column: string; key: Data }[] = [];
+  for (const source of snapshot.sources) {
+    if (!["schema", "data"].includes(source.data?.kind)) continue;
+    list(source.data.records).forEach((record, row) => {
+      if (!isObject(record)) return;
+      for (const [column, cell] of Object.entries(record)) {
+        if (isMasterRef(cell) && cell.$masterValue?.definition === definition)
+          usages.push({ source, row, column, key: cell.$masterValue.key });
+      }
+    });
+  }
+  return usages;
+}
+
 export function masterItems(snapshot: Snapshot) {
   return snapshot.sources.filter(isMaster).flatMap((source) =>
     fieldsOf(source).map((field) => ({
@@ -149,7 +164,7 @@ export function resolveMasterValues(input: Snapshot) {
         if (!valid || seen.has(String(k)))
           issue(
             ["fields", i, "valueKey"],
-            "項目キーの形式または重複を確認してください。",
+            "値のキーの形式または重複を確認してください。",
           );
         seen.add(String(k));
         if (field.key == null || Number(field.key) === 0)

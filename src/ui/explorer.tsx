@@ -579,9 +579,9 @@ export function Explorer({
       <div className="explorer-search">
         <Input
           size="small"
-          aria-label="表・型を検索"
+          aria-label="ファイルを検索"
           prefix={<SearchOutlined />}
-          placeholder="表・型を検索"
+          placeholder="ファイルを検索"
           allowClear
           value={search}
           onChange={(e) => setSearch(e.target.value)}

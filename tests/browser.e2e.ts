@@ -194,12 +194,12 @@ async function saveAll(page: Page) {
   await page.getByRole("menuitem", { name: "すべて保存", exact: true }).click();
 }
 async function select(page: Page, name: string) {
-  await page.getByLabel("表・型を検索").fill(name);
+  await page.getByLabel("ファイルを検索").fill(name);
   await page
     .locator(".tree-name")
     .filter({ hasText: new RegExp(`^${name}$`) })
     .click();
-  await page.getByLabel("表・型を検索").fill("");
+  await page.getByLabel("ファイルを検索").fill("");
 }
 test("browser static UI opens without native bridge, edits in memory, hides generation and saves compatible text", async ({
   page,
@@ -1108,8 +1108,8 @@ test("マスター値の文字列キーをBrowserで保存して再読込でき�
   await filename.press("Enter");
   await page.getByRole("combobox", { name: "キー方式" }).click();
   await page.getByText("文字列", { exact: true }).click();
-  await page.getByRole("button", { name: "項目を追加", exact: true }).click();
-  const key = page.getByLabel("項目キー", { exact: true });
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  const key = page.getByLabel("値のキー", { exact: true });
   await key.fill("001");
   await key.press("Enter");
   await saveAll(page);

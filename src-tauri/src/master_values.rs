@@ -152,7 +152,7 @@ pub fn resolve(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
                     &mut problems,
                     source,
                     vec!["fields".into(), i.into(), "valueKey".into()],
-                    "項目キーの形式または重複を確認してください。",
+                    "値のキーの形式または重複を確認してください。",
                 );
             }
         }

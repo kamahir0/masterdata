@@ -624,14 +624,15 @@ function Workspace({
       }),
     [],
   );
-  const jumpTo = (problem: Problem) => {
+  const jumpTo = (problem: Pick<Problem, "source" | "path">) => {
     select(problem.source);
+    if (problem.path[0] === "records" || snapshot.sources.find(s => s.id === problem.source)?.data?.kind === "masterValue") setTab("data");
     setJump({ source: problem.source, path: problem.path, nonce: Date.now() });
   };
   const title =
     source?.data?.kind === "type" ? source.data.name : source?.data?.table;
   const tabs = source?.data?.kind === "masterValue" ? [
-    { key: "data", label: "項目" }, { key: "relations", label: "参照" }, { key: "source", label: "ソース", icon: <CodeOutlined /> },
+    { key: "data", label: "値" }, { key: "relations", label: "定義設定" }, { key: "source", label: "ソース", icon: <CodeOutlined /> },
   ] :
     source?.data?.kind === "type"
       ? [
@@ -821,7 +822,7 @@ function Workspace({
                         ) : source.data?.kind === "type" ? (
                           <TypeEditor source={source} snapshot={snapshot} />
                         ) : source.data?.kind === "masterValue" && tab !== "relations" ? (
-                          <MasterValueEditor navigate={select} snapshot={snapshot} source={source} onOpen={setCursor} />
+                          <MasterValueEditor problems={problems} jump={jump} findRef={find} navigate={select} snapshot={snapshot} source={source} onOpen={setCursor} />
                         ) : tab === "data" ? (
                           <GridEditor
                             key={source.id}
@@ -848,6 +849,7 @@ function Workspace({
                           </div>
                         ) : (
                           <Relationships
+                            onUsage={(source, row, column) => jumpTo({source, path: ["records", row, column]})}
                             source={
                               tables(snapshot).find(
                                 (t) => t.name === source.data?.table,

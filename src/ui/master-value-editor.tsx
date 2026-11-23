@@ -1,26 +1,52 @@
-import { Button, Popover, Select, Space, Table } from "antd";
+import {
+  Button,
+  Empty,
+  Input,
+  Popover,
+  Select,
+  Space,
+  Tooltip,
+  type InputRef,
+} from "antd";
 import {
   LinkOutlined,
+  HolderOutlined,
+  PlusOutlined,
+  SearchOutlined,
   DeleteOutlined,
   UpOutlined,
   DownOutlined,
 } from "@ant-design/icons";
-import { useMemo, useState, type ComponentProps } from "react";
+import {
+  useMemo,
+  useRef,
+  useLayoutEffect,
+  useState,
+  type RefObject,
+  type ComponentProps,
+} from "react";
 import {
   fieldsOf,
   list,
   tables,
   text,
   type Field,
+  type Problem,
   type Snapshot,
   type Source,
 } from "../core/types";
 import { identity, moveItem } from "../core/identity";
 import { session } from "../core/session";
 import { defaultValue } from "../core/schema";
-import { isMasterRef, masterItems, sameKey } from "../core/master-values";
+import {
+  isMasterRef,
+  masterItems,
+  masterUsages,
+  sameKey,
+} from "../core/master-values";
 import { Entry, parseInput, TypeSelect, ValueControl } from "./inputs";
 import { ModifierButtons } from "./fields";
+import { usePointerSort } from "./sortable";
 import type { Cursor } from "./nested";
 
 export function recordOptions(
@@ -52,158 +78,330 @@ export function recordOptions(
   );
 }
 
+type MasterColumn = "key" | "name" | "type" | "value";
+
+function problemCell(fields: Field[], path: Problem["path"]) {
+  if (path[0] === "records" && path[1] === 0)
+    return {
+      index: fields.findIndex((f) => f.name === path[2]),
+      column: "value" as const,
+    };
+  if (path[0] === "fields" && typeof path[1] === "number") {
+    const column: MasterColumn =
+      path[2] === "name" ? "name" : path[2] === "type" ? "type" : "key";
+    return { index: path[1], column };
+  }
+}
+
 export function MasterValueEditor({
   source,
   snapshot,
   onOpen,
   navigate,
+  problems,
+  jump,
+  findRef,
 }: {
   source: Source;
   snapshot: Snapshot;
   navigate: (id: string) => void;
   onOpen: (cursor: Cursor) => void;
+  problems: Problem[];
+  jump?: Pick<Problem, "source" | "path"> & { nonce: number };
+  findRef: RefObject<InputRef | null>;
 }) {
   const fields = fieldsOf(source);
   const numeric = source.data.keyMode === "number";
   const referenced = useMemo(
-    () =>
-      snapshot.sources.some((s) =>
-        list(s.data?.records).some((row) =>
-          Object.values(row ?? {}).some(
-            (cell) =>
-              isMasterRef(cell) &&
-              (cell as any).$masterValue?.definition === source.data.table,
-          ),
-        ),
-      ),
+    () => masterUsages(snapshot, source.data.table).length > 0,
     [snapshot, source.data.table],
   );
+  const locked = !!fields.length || referenced;
+  const scroller = useRef<HTMLDivElement>(null);
+  const [query, setQuery] = useState("");
+  const [target, setTarget] = useState<{ id: string; column: MasterColumn }>();
+  const handled = useRef<typeof jump>(undefined);
+  const needle = query.trim().toLowerCase();
+  const visible = fields
+    .map((field, index) => ({ field, index }))
+    .filter(({ field }) =>
+      [
+        field.valueKey,
+        field.name,
+        field.type,
+        source.data.records?.[0]?.[field.name],
+      ].some((value) => text(value).toLowerCase().includes(needle)),
+    );
+  const issues = new Map<string, string[]>();
+  for (const issue of problems) {
+    if (issue.source !== source.id) continue;
+    const cell = problemCell(fields, issue.path);
+    if (!cell) continue;
+    const key = cell.index + ":" + cell.column;
+    issues.set(key, [...(issues.get(key) ?? []), issue.message]);
+  }
+
+  useLayoutEffect(() => {
+    if (!jump || jump === handled.current || jump.source !== source.id) return;
+    handled.current = jump;
+    const cell = problemCell(fields, jump.path);
+    if (cell && fields[cell.index]) {
+      setQuery("");
+      setTarget({ id: identity(fields[cell.index]), column: cell.column });
+    }
+  }, [jump, source.id, fields]);
+
+  useLayoutEffect(() => {
+    if (!target) return;
+    const cell = scroller.current?.querySelector<HTMLElement>(
+      `[data-sort-key="${CSS.escape(target.id)}"] [data-column="${target.column}"]`,
+    );
+    if (cell) {
+      cell.scrollIntoView({ block: "nearest" });
+      const control = cell.querySelector<HTMLElement>(
+        "input:not([disabled]), button:not([disabled])",
+      );
+      control?.focus();
+      if (control instanceof HTMLInputElement) control.select();
+    }
+    setTarget(undefined);
+  }, [target]);
+
+  const move = (from: number, to: number) => {
+    if (from >= 0 && to >= 0 && from !== to)
+      session.update(source.id, ["fields"], moveItem(fields, from, to));
+  };
+  usePointerSort(scroller, (_, from, to) =>
+    move(
+      fields.findIndex((f) => identity(f) === from),
+      fields.findIndex((f) => identity(f) === to),
+    ),
+  );
+
+  function cellProps(index: number, column: MasterColumn) {
+    const messages = issues.get(index + ":" + column);
+    return {
+      "data-column": column,
+      tabIndex: -1,
+      "aria-invalid": !!messages,
+      className: messages ? "master-cell-error" : undefined,
+      title: messages?.join("\n"),
+    };
+  }
   return (
-    <div className="editor-scroll master-values-editor">
-      <Space>
-        <label>
-          キー方式　
-          <Select
-            aria-label="キー方式"
-            value={source.data.keyMode}
-            disabled={!!fields.length || referenced}
-            onChange={(value) => session.update(source.id, ["keyMode"], value)}
-            options={[
-              { value: "number", label: "数値" },
-              { value: "string", label: "文字列" },
-            ]}
-          />
-        </label>
-        <Button onClick={() => session.addField(source.id)}>項目を追加</Button>
-      </Space>
-      <Table<Field>
-        size="small"
-        pagination={false}
-        rowKey={identity}
-        dataSource={fields}
-        columns={[
-          {
-            title: "キー",
-            render: (_, f, i) => (
-              <Entry
-                label="項目キー"
-                value={f.valueKey}
-                numeric={numeric}
-                onCommit={(v) =>
-                  session.renameMaster(
-                    source.id,
-                    source.data.table,
-                    i,
-                    numeric ? parseInput(v, "int") : v,
-                  )
-                }
-              />
-            ),
-          },
-          {
-            title: "プロパティ名",
-            render: (_, f, i) => (
-              <Entry
-                label="プロパティ名"
-                value={f.name}
-                onCommit={(v) => session.renameField(source.id, i, v)}
-              />
-            ),
-          },
-          {
-            title: "型",
-            render: (_, f, i) => (
-              <Space>
-                <TypeSelect
-                  snapshot={snapshot}
-                  value={f.type}
-                  onChange={(v) =>
-                    session.update(source.id, ["fields", i, "type"], v)
-                  }
-                />
-                <ModifierButtons
-                  field={f}
-                  onChange={(v) => session.update(source.id, ["fields", i], v)}
-                />
-              </Space>
-            ),
-          },
-          {
-            title: "値",
-            render: (_, f) => (
-              <ValueControl
-                snapshot={snapshot}
-                field={f}
-                value={source.data.records?.[0]?.[f.name]}
-                label={`${f.name}の値`}
-                reference={recordOptions(snapshot, source, f)}
-                navigate={(option) => navigate(option.source)}
-                onChange={(v) =>
-                  session.update(source.id, ["records", 0, f.name], v)
-                }
-                onOpen={() =>
-                  onOpen({
-                    source: source.id,
-                    field: f,
-                    path: ["records", 0, f.name],
-                  })
-                }
-              />
-            ),
-          },
-          {
-            title: "操作",
-            render: (_, f, i) => (
-              <Space size={0}>
-                {[-1, 1].map((delta) => (
-                  <Button
-                    key={delta}
-                    type="text"
-                    size="small"
-                    aria-label={delta < 0 ? "上へ" : "下へ"}
-                    disabled={!fields[i + delta]}
-                    icon={delta < 0 ? <UpOutlined /> : <DownOutlined />}
-                    onClick={() =>
-                      session.update(
+    <div className="grid-editor master-values-editor">
+      <div className="grid-toolbar">
+        <Input
+          className="table-search"
+          aria-label="値を検索"
+          placeholder="この定義を検索"
+          prefix={<SearchOutlined />}
+          allowClear
+          ref={findRef}
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <Tooltip
+          title={
+            locked
+              ? "値または参照元がある間は、キー方式を変更できません。"
+              : undefined
+          }
+        >
+          <label>
+            キー方式　
+            <Select
+              aria-label="キー方式"
+              value={source.data.keyMode}
+              disabled={locked}
+              options={[
+                { value: "number", label: "数値" },
+                { value: "string", label: "文字列" },
+              ]}
+              onChange={(v) => session.update(source.id, ["keyMode"], v)}
+            />
+          </label>
+        </Tooltip>
+      </div>
+      <div
+        className="editor-scroll master-list"
+        ref={scroller}
+        onKeyDownCapture={(e) => {
+          if (e.nativeEvent.isComposing) return;
+          const el = e.target as HTMLElement;
+          const cell = el.closest<HTMLTableCellElement>("td[data-column]");
+          if (!cell) return;
+          if (e.key === "Enter" && el.matches("input.entry")) {
+            e.preventDefault();
+            e.stopPropagation();
+            cell.focus();
+            return;
+          }
+          if (el !== cell) return;
+          const row = cell.parentElement as HTMLTableRowElement;
+          let next: Element | null | undefined;
+          switch (e.key) {
+            case "ArrowDown":
+              next = row.nextElementSibling?.children[cell.cellIndex];
+              break;
+            case "ArrowUp":
+              next = row.previousElementSibling?.children[cell.cellIndex];
+              break;
+            case "ArrowRight":
+              next = cell.nextElementSibling;
+              break;
+            case "ArrowLeft":
+              next = cell.previousElementSibling;
+              break;
+            case "Enter":
+            case "F2":
+              next = cell.querySelector("input, button");
+              break;
+            default:
+              return;
+          }
+          e.preventDefault();
+          if (next instanceof HTMLElement) next.focus();
+        }}
+      >
+        <table>
+          <thead>
+            <tr>
+              {["", "キー", "プロパティ名", "型", "値", "操作"].map((label) => (
+                <th key={label}>{label}</th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {visible.map(({ field: f, index: i }) => (
+              <tr
+                key={identity(f)}
+                data-sort-group="master-values"
+                data-sort-key={identity(f)}
+                data-sort-anchor
+                data-sort-order={i}
+              >
+                <td>
+                  <span
+                    className="drag-handle"
+                    data-sort-handle="master-values"
+                    aria-disabled={!!needle}
+                    aria-label="値を移動"
+                  >
+                    <HolderOutlined />
+                  </span>
+                </td>
+                <td {...cellProps(i, "key")}>
+                  <Entry
+                    label="値のキー"
+                    value={f.valueKey}
+                    numeric={numeric}
+                    onCommit={(v) =>
+                      session.renameMaster(
                         source.id,
-                        ["fields"],
-                        moveItem(fields, i, i + delta),
+                        source.data.table,
+                        i,
+                        numeric ? parseInput(v, "int") : v,
                       )
                     }
                   />
-                ))}
-                <Button
-                  type="text"
-                  size="small"
-                  aria-label={`${f.name}を削除`}
-                  icon={<DeleteOutlined />}
-                  onClick={() => session.removeField(source.id, i)}
-                />
-              </Space>
-            ),
-          },
-        ]}
-      />
+                </td>
+                <td {...cellProps(i, "name")}>
+                  <Entry
+                    label="プロパティ名"
+                    value={f.name}
+                    onCommit={(v) => session.renameField(source.id, i, v)}
+                  />
+                </td>
+                <td {...cellProps(i, "type")}>
+                  <Space>
+                    <TypeSelect
+                      snapshot={snapshot}
+                      value={f.type}
+                      onChange={(v) =>
+                        session.update(source.id, ["fields", i, "type"], v)
+                      }
+                    />
+                    <ModifierButtons
+                      field={f}
+                      onChange={(v) =>
+                        session.update(source.id, ["fields", i], v)
+                      }
+                    />
+                  </Space>
+                </td>
+                <td {...cellProps(i, "value")}>
+                  <ValueControl
+                    snapshot={snapshot}
+                    field={f}
+                    value={source.data.records?.[0]?.[f.name]}
+                    label={f.name + "の値"}
+                    reference={recordOptions(snapshot, source, f)}
+                    navigate={(option) => navigate(option.source)}
+                    onChange={(v) =>
+                      session.update(source.id, ["records", 0, f.name], v)
+                    }
+                    onOpen={() =>
+                      onOpen({
+                        source: source.id,
+                        field: f,
+                        path: ["records", 0, f.name],
+                      })
+                    }
+                  />
+                </td>
+                <td>
+                  <Space size={0}>
+                    {[-1, 1].map((delta) => (
+                      <Button
+                        key={delta}
+                        type="text"
+                        size="small"
+                        aria-label={delta < 0 ? "上へ" : "下へ"}
+                        disabled={!!needle || !fields[i + delta]}
+                        icon={delta < 0 ? <UpOutlined /> : <DownOutlined />}
+                        onClick={() => move(i, i + delta)}
+                      />
+                    ))}
+                    <Button
+                      type="text"
+                      size="small"
+                      danger
+                      aria-label={f.name + "を削除"}
+                      icon={<DeleteOutlined />}
+                      onClick={() => session.removeField(source.id, i)}
+                    />
+                  </Space>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {!visible.length && (
+          <Empty
+            image={Empty.PRESENTED_IMAGE_SIMPLE}
+            description={
+              needle ? "一致する値はありません" : "最初の値を追加しましょう"
+            }
+          />
+        )}
+      </div>
+      <div className="grid-footer">
+        <Button
+          size="small"
+          icon={<PlusOutlined aria-hidden />}
+          onClick={() => {
+            setQuery("");
+            setTarget({
+              id: identity(session.addField(source.id)),
+              column: "key",
+            });
+          }}
+        >
+          値を追加
+        </Button>
+        <span>{visible.length} 件</span>
+      </div>
     </div>
   );
 }

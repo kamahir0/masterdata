@@ -8,13 +8,18 @@ import { PlusOutlined } from "@ant-design/icons";
 import { type Snapshot, type Source, fieldsOf, tables } from "../core/types";
 import { session } from "../core/session";
 import { Entry } from "./inputs";
+import { isMaster, masterUsages } from "../core/master-values";
+
 export function Relationships({
   source,
   snapshot,
+  onUsage,
 }: {
   source: Source;
   snapshot: Snapshot;
+  onUsage: (source: string, row: number, column: string) => void;
 }) {
+  const usages = isMaster(source) ? masterUsages(snapshot, source.data.table) : [];
   const fields = fieldsOf(source).map((f) => ({
     value: f.name,
     label: `${f.name} · ${f.type}`,
@@ -247,12 +252,19 @@ export function Relationships({
           </Typography.Text>
         )}
       </Card>
+      {isMaster(source) && <Card title="この定義の値を使うセル" size="small">
+        {usages.length ? <Space orientation="vertical">{usages.map(usage =>
+          <Button key={JSON.stringify([usage.source.id, usage.row, usage.column])} type="link"
+            onClick={() => onUsage(usage.source.id, usage.row, usage.column)}>
+            {usage.source.path} · {usage.row + 1} 行 · {usage.column}（キー {String(usage.key)}）
+          </Button>)}</Space> : <Typography.Text type="secondary">利用しているセルはありません。</Typography.Text>}
+      </Card>}
       <Card title="コード生成" size="small">
         <span>C#の型名</span>
         <Entry
           value={source.data.csharpName ?? ""}
           label="C#の型名"
-          placeholder="表名から自動生成"
+          placeholder={isMaster(source) ? "定義名から自動生成" : "表名から自動生成"}
           onCommit={(v) => session.update(source.id, ["csharpName"], v)}
         />
       </Card>

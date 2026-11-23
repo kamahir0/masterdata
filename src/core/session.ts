@@ -1,4 +1,4 @@
-import { isMaster, rewriteRefs, sameKey } from "./master-values";
+import { isMaster, masterUsages, rewriteRefs, sameKey } from "./master-values";
 import {
   type LoadedProject,
   type Snapshot,
@@ -408,12 +408,13 @@ export class Session {
     if (isMaster(source)) {
       let candidate = 1;
       const used = new Set(fields.map(f => String(f.valueKey)));
+      for (const usage of masterUsages(this.state.snapshot, source.data.table)) used.add(String(usage.key));
       while (used.has(source.data.keyMode === "number" ? String(candidate) : `Value${candidate}`)) candidate++;
       field.valueKey = source.data.keyMode === "number" ? BigInt(candidate) : `Value${candidate}`;
     }
     const next = [...fields];
     next.splice(template ? copyIndex! + 1 : fields.length, 0, field);
-    this.change(template ? "項目を複製" : "項目を追加", (snapshot) => {
+    this.change(isMaster(source) ? "値を追加" : template ? "項目を複製" : "項目を追加", (snapshot) => {
       const sources = mapRecords(
         snapshot,
         source,
@@ -452,7 +453,7 @@ export class Session {
     const fields = fieldsOf(source);
     const name = fields[index]?.name;
     if (!name) return;
-    this.change("項目を削除", (snapshot) => {
+    this.change(isMaster(source) ? "値を削除" : "項目を削除", (snapshot) => {
       const sources = mapRecords(
         snapshot,
         source,

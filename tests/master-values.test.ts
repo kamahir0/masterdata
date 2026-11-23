@@ -65,3 +65,26 @@ records: [{id: 1, limit: {$masterValue: {definition: BattleSettings, key: 1}}}, 
   session.redo();
   assert.equal(current().sources[0].data.fields.length, 0);
 });
+
+for (const [mode, deletedKey, expected] of [
+  ["string", "Value1", "Value2"],
+  ["number", 1, 2n],
+] as const) {
+  test(`${mode}方式で別ファイルに参照が残るキーを再採番しない`, () => {
+    const source = parseSource("settings.yaml", `kind: masterValue
+table: Settings
+keyMode: ${mode}
+fields: []
+records: [{}]`);
+    const usage = parseSource("messages.yaml", `kind: data
+table: Messages
+records: [{text: {$masterValue: {definition: Settings, key: ${deletedKey}}}}]`);
+    const session = new Session();
+    session.load({root: "", token: "", saved: [], configText: "", snapshot: {
+      sources: [source, usage], folders: [], config: defaultConfig(),
+    }});
+    assert.equal(session.addField(source.id).valueKey, expected);
+    session.undo();
+    assert.equal(session.addField(source.id).valueKey, expected);
+  });
+}

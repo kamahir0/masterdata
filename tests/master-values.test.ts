@@ -1,8 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Session } from "../src/core/session";
-import { defaultConfig } from "../src/core/types";
-import { resolveMasterValues } from "../src/core/master-values";
+import { defaultConfig, tables } from "../src/core/types";
+import {
+  masterCellText,
+  masterItemLookup,
+  masterSearchText,
+  resolveMasterValues,
+} from "../src/core/master-values";
+import { displayModel } from "../src/core/display-model";
 import { validate } from "../src/core/validation";
 import { parseSource } from "../src/core/yaml";
 
@@ -88,3 +94,65 @@ records: [{text: {$masterValue: {definition: Settings, key: ${deletedKey}}}}]`);
     assert.equal(session.addField(source.id).valueKey, expected);
   });
 }
+
+test("csharpName指定・予約名MasterValueRowId検出・関数列/検索/テキストコピーの解決を行う", () => {
+  const master = parseSource(
+    "battle.yaml",
+    `kind: masterValue
+table: battle_settings
+csharpName: BattleConfig
+keyMode: number
+fields: [{name: MaxPartySize, key: 1, valueKey: 1001, type: int}, {name: Greeting, key: 2, valueKey: 1002, type: string}]
+records: [{MaxPartySize: 6, Greeting: 冒険へようこそ}]`,
+  );
+  const quest = parseSource(
+    "quest.yaml",
+    `kind: schema
+table: Quest
+fields: [{name: id, key: 0, type: int}, {name: limit, key: 1, type: int}, {name: title, key: 2, type: string}]
+primaryKey: {fields: [id]}
+records: [{id: 1, limit: {$masterValue: {definition: battle_settings, key: 1001}}, title: {$masterValue: {definition: battle_settings, key: 1002}}}]`,
+  );
+  quest.display = parseSource(
+    "quest.yaml.view",
+    `functionColumns:
+  - name: doubled
+    script: return row.limit * 2;
+`,
+  );
+  const snapshot = {
+    sources: [master, quest],
+    folders: [],
+    config: defaultConfig(),
+  };
+  assert.deepEqual(validate(snapshot), []);
+  const lookup = masterItemLookup(snapshot);
+  const row = quest.data.records[0];
+  assert.match(masterSearchText(row, lookup), /冒険へようこそ/);
+  assert.match(masterSearchText(row, lookup), /MaxPartySize/);
+  const table = tables(snapshot)[0];
+  assert.equal(masterCellText(row.limit, table.fields[1], lookup), "6");
+  assert.equal(masterCellText(row.title, table.fields[2], lookup), "冒険へようこそ");
+  const model = displayModel(table, snapshot);
+  assert.equal((model?.input.records[0] as any).limit, 6n);
+  assert.equal((model?.input.records[0] as any).title, "冒険へようこそ");
+
+  const reserved = parseSource(
+    "reserved.yaml",
+    `kind: masterValue
+table: ReservedTest
+keyMode: number
+fields: [{name: MasterValueRowId, key: 1, valueKey: 1, type: int}]
+records: [{MasterValueRowId: 1}]`,
+  );
+  const problems = validate({
+    sources: [reserved],
+    folders: [],
+    config: defaultConfig(),
+  });
+  assert.ok(
+    problems.some(
+      (p) => p.code === "MASTER_VALUE" && p.message.includes("MasterValueRowId"),
+    ),
+  );
+});

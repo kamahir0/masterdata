@@ -4,6 +4,7 @@ import {
   isDisplayDefinition,
 } from "./display-definitions";
 import { primitiveOf } from "./schema";
+import { masterItemLookup, resolveRecordMasterValues } from "./master-values";
 import type { Snapshot, TableInfo } from "./types";
 
 export interface DisplayStyle {
@@ -82,12 +83,14 @@ export function displayModel(table: TableInfo | undefined, snapshot: Snapshot) {
   ];
   const offsets = new Map<string, number>();
   const records: unknown[] = [];
+  const lookup = masterItemLookup(snapshot);
   let error = limitError;
   for (const source of table.sources) {
     offsets.set(source.id, records.length);
     const rows = source.data?.records;
     if (Array.isArray(rows)) {
-      for (const record of rows) records.push(record);
+      for (const record of rows)
+        records.push(resolveRecordMasterValues(record, table.fields, lookup));
     } else if (rows !== undefined) {
       error ??= `${source.path} の records を配列に修正すると、表全体の表示計算を再開します。`;
     }

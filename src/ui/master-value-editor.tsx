@@ -408,9 +408,11 @@ export function MasterValueEditor({
 
 export function MasterReferenceCell({
   candidates,
+  onOpenMaster,
   ...props
 }: ComponentProps<typeof ValueControl> & {
   candidates: ReturnType<typeof masterItems>;
+  onOpenMaster?: (sourceId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
   const linked = isMasterRef(props.value);
@@ -458,18 +460,30 @@ export function MasterReferenceCell({
               }}
             />
             {linked && (
-              <Button
-                onClick={() => {
-                  props.onChange(
-                    current
-                      ? structuredClone(current.value)
-                      : defaultValue(props.snapshot, props.field),
-                  );
-                  setOpen(false);
-                }}
-              >
-                直接値にする
-              </Button>
+              <Space>
+                {current && onOpenMaster && (
+                  <Button
+                    onClick={() => {
+                      setOpen(false);
+                      onOpenMaster(current.source.id);
+                    }}
+                  >
+                    定義を開く
+                  </Button>
+                )}
+                <Button
+                  onClick={() => {
+                    props.onChange(
+                      current
+                        ? structuredClone(current.value)
+                        : defaultValue(props.snapshot, props.field),
+                    );
+                    setOpen(false);
+                  }}
+                >
+                  直接値にする
+                </Button>
+              </Space>
             )}
           </Space>
         }

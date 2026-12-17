@@ -265,7 +265,19 @@ export function Relationships({
           value={source.data.csharpName ?? ""}
           label="C#の型名"
           placeholder={isMaster(source) ? "定義名から自動生成" : "表名から自動生成"}
-          onCommit={(v) => session.update(source.id, ["csharpName"], v)}
+          onCommit={(v) => {
+            const trimmed = v.trim();
+            session.change("C#の型名を編集", (s) => ({
+              ...s,
+              sources: s.sources.map((item) => {
+                if (item.id !== source.id) return item;
+                const data = { ...item.data };
+                if (trimmed) data.csharpName = trimmed;
+                else delete data.csharpName;
+                return { ...item, raw: undefined, data };
+              }),
+            }));
+          }}
         />
       </Card>
     </div>

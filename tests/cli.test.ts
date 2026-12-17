@@ -821,7 +821,22 @@ records:
   const directory = JSON.parse(built.stdout).result.directory;
   const dataset = JSON.parse(await fs.readFile(path.join(directory, "input.json"), "utf8"));
   assert.deepEqual(dataset.Quest.map((row: {limit: unknown}) => Number(row.limit)), [6, 3]);
-  assert.match(await fs.readFile(path.join(directory, "Generated", "MasterValueDatabase.g.cs"), "utf8"), /public BattleSettings BattleSettings/);
+  const generatedDb = await fs.readFile(path.join(directory, "Generated", "MasterValueDatabase.g.cs"), "utf8");
+  assert.match(generatedDb, /public readonly struct MasterValueDatabase/);
+  assert.match(generatedDb, /public BattleSettings BattleSettings => database\.BattleSettingsTable\.FindByMasterValueRowId\(0\);/);
+  assert.match(generatedDb, /public static MasterValueDatabase MasterValues\(this MemoryDatabase database\)/);
+  const generatedModel = await fs.readFile(path.join(directory, "Generated", "BattleSettings.g.cs"), "utf8");
+  assert.match(generatedModel, /EditorBrowsableState\.Never/);
+  const aliased = source.replace("table: BattleSettings", "table: BattleSettings\ncsharpName: BattleConfig");
+  await fs.writeFile(definition, aliased);
+  const builtAliased = await cli("build");
+  assert.equal(builtAliased.exitCode, 0, builtAliased.stderr || builtAliased.stdout);
+  const aliasedDir = JSON.parse(builtAliased.stdout).result.directory;
+  assert.match(
+    await fs.readFile(path.join(aliasedDir, "Generated", "MasterValueDatabase.g.cs"), "utf8"),
+    /public BattleConfig BattleConfig => database\.BattleConfigTable\.FindByMasterValueRowId\(0\);/,
+  );
+  await fs.writeFile(definition, source);
   await fs.writeFile(quest, records.replace("key: 1001", 'key: "1001"'));
   const broken = await cli("validate");
   assert.equal(broken.exitCode, 1);

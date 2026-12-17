@@ -57,14 +57,22 @@ pub fn resolve(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
     if input.sources.iter().any(is_master) {
         for source in &declarations {
             let name = generated_name(source).to_ascii_lowercase();
-            if name == "mastervaluedatabase"
-                || (is_master(source)
-                    && (matches!(
-                        name.as_str(),
-                        "memorydatabase" | "databasebuilder" | "mastermemoryresolver"
-                    ) || declarations.iter().any(|s| {
-                        s.id != source.id && generated_name(s).eq_ignore_ascii_case(&name)
-                    })))
+            if matches!(
+                name.as_str(),
+                "mastervaluedatabase" | "memorydatabasemastervalueextensions"
+            ) || (is_master(source)
+                && (matches!(
+                    name.as_str(),
+                    "memorydatabase"
+                        | "databasebuilder"
+                        | "mastermemoryresolver"
+                        | "equals"
+                        | "gethashcode"
+                        | "gettype"
+                        | "tostring"
+                ) || declarations.iter().any(|s| {
+                    s.id != source.id && generated_name(s).eq_ignore_ascii_case(&name)
+                })))
             {
                 report(
                     &mut problems,
@@ -79,8 +87,10 @@ pub fn resolve(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
         let data = &source.data;
         let name = data.get("table").and_then(Data::as_str).unwrap_or("");
         definitions.insert(name);
-        if data.get("csharpName").is_some() || data.get("fields").and_then(Data::as_array).is_none()
-        {
+        let bad_csharp = data
+            .get("csharpName")
+            .is_some_and(|v| !matches!(v, Data::Null | Data::Str(_)));
+        if bad_csharp || data.get("fields").and_then(Data::as_array).is_none() {
             report(
                 &mut problems,
                 source,
@@ -107,6 +117,14 @@ pub fn resolve(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
             );
         }
         for (i, field) in fields_of(source).into_iter().enumerate() {
+            if field.name == "MasterValueRowId" {
+                report(
+                    &mut problems,
+                    source,
+                    vec!["fields".into(), i.into(), "name".into()],
+                    "MasterValueRowIdは内部識別子のためプロパティ名に使用できません。",
+                );
+            }
             if field.name == generated_name(source) {
                 report(
                     &mut problems,

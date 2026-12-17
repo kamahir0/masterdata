@@ -2,6 +2,7 @@ import {
   fieldsOf,
   isObject,
   list,
+  searchText,
   tables,
   type Data,
   type Field,
@@ -9,6 +10,7 @@ import {
   type Snapshot,
   type Source,
 } from "./types";
+import { cellText } from "./clipboard";
 
 export const singletonId = "MasterValueRowId";
 export const isMaster = (s?: Source) => s?.data?.kind === "masterValue";
@@ -52,6 +54,85 @@ export function masterItems(snapshot: Snapshot) {
     })),
   );
 }
+export type MasterItem = ReturnType<typeof masterItems>[number];
+export type MasterItemLookup = Map<string, Map<string, MasterItem[]>>;
+const keyToken = (key: Data) =>
+  `${typeof key === "string" ? "s" : "n"}:${String(key)}`;
+export function masterItemLookup(snapshot: Snapshot): MasterItemLookup {
+  const byDefinition: MasterItemLookup = new Map();
+  for (const item of masterItems(snapshot)) {
+    const name = String(item.source.data.table ?? "");
+    const byKey = byDefinition.get(name) ?? new Map();
+    byDefinition.set(name, byKey);
+    const token = keyToken(item.key);
+    const entries = byKey.get(token) ?? [];
+    entries.push(item);
+    byKey.set(token, entries);
+  }
+  return byDefinition;
+}
+export function lookupMasterItem(
+  lookup: MasterItemLookup,
+  definition: unknown,
+  key: Data,
+): MasterItem | undefined {
+  if (typeof definition !== "string") return undefined;
+  const matches = lookup.get(definition)?.get(keyToken(key)) ?? [];
+  return matches.length === 1 ? matches[0] : undefined;
+}
+export function resolveRecordMasterValues(
+  record: Data,
+  fields: Field[],
+  lookup: MasterItemLookup,
+): Data {
+  if (!isObject(record)) return record;
+  let changed = false;
+  let result = record;
+  for (const [name, cell] of Object.entries(record)) {
+    if (!isMasterRef(cell)) continue;
+    const ref = cell.$masterValue;
+    const item = lookupMasterItem(lookup, ref?.definition, ref?.key);
+    const field = fields.find((f) => f.name === name);
+    const resolved =
+      item && field && sameShape(field, item.field) ? item.value : null;
+    result = { ...result, [name]: resolved };
+    changed = true;
+  }
+  return changed ? result : record;
+}
+export function masterSearchText(
+  record: Data,
+  lookup: MasterItemLookup,
+): string {
+  if (!isObject(record)) return searchText(record);
+  const parts: string[] = [];
+  for (const cell of Object.values(record)) {
+    if (isMasterRef(cell)) {
+      const ref = cell.$masterValue;
+      const item = lookupMasterItem(lookup, ref?.definition, ref?.key);
+      parts.push(searchText(ref));
+      if (item) {
+        parts.push(item.field.name);
+        parts.push(searchText(item.value));
+      }
+    } else {
+      parts.push(searchText(cell));
+    }
+  }
+  return parts.join(" ");
+}
+export function masterCellText(
+  value: Data,
+  field: Field | undefined,
+  lookup: MasterItemLookup,
+): string {
+  if (!isMasterRef(value)) return cellText(value);
+  const ref = value.$masterValue;
+  const item = lookupMasterItem(lookup, ref?.definition, ref?.key);
+  if (item && (!field || sameShape(field, item.field)))
+    return cellText(item.value);
+  return `${String(ref?.definition ?? "")}/${String(ref?.key ?? "")}`;
+}
 export function rewriteRefs(
   source: Source,
   visit: (ref: Data) => Data,
@@ -83,27 +164,13 @@ export function rewriteRefs(
 export function resolveMasterValues(input: Snapshot) {
   const problems: Problem[] = [];
   const definitions = input.sources.filter(isMaster);
-  const byDefinition = new Map<
-    string,
-    Map<string, ReturnType<typeof masterItems>>
-  >();
-  const keyToken = (key: Data) =>
-    `${typeof key === "string" ? "s" : "n"}:${String(key)}`;
-  for (const item of masterItems(input)) {
-    const name = item.source.data.table;
-    const byKey = byDefinition.get(name) ?? new Map();
-    byDefinition.set(name, byKey);
-    const key = keyToken(item.key);
-    const entries = byKey.get(key) ?? [];
-    entries.push(item);
-    byKey.set(key, entries);
-  }
+  const byDefinition = masterItemLookup(input);
   const schemas = new Map(tables(input).map((t) => [t.name, t]));
   const generatedName = (s: Source) =>
     s.data?.kind === "type"
       ? String(s.data.name)
       : String(
-          s.data?.csharpName ||
+          (typeof s.data?.csharpName === "string" && s.data.csharpName) ||
             String(s.data?.table ?? "").replace(
               /(^|[-_ ])([A-Za-z])/g,
               (_, __, c) => c.toUpperCase(),
@@ -112,6 +179,19 @@ export function resolveMasterValues(input: Snapshot) {
   const declarations = input.sources.filter((s) =>
     ["schema", "masterValue", "type"].includes(s.data?.kind),
   );
+  const reservedTypeNames = new Set([
+    "mastervaluedatabase",
+    "memorydatabasemastervalueextensions",
+  ]);
+  const reservedMasterNames = new Set([
+    "memorydatabase",
+    "databasebuilder",
+    "mastermemoryresolver",
+    "equals",
+    "gethashcode",
+    "gettype",
+    "tostring",
+  ]);
   const sources = input.sources.map((source) => {
     const data = source.data;
     const issue = (path: (string | number)[], message: string) =>
@@ -119,13 +199,9 @@ export function resolveMasterValues(input: Snapshot) {
     if (definitions.length && declarations.includes(source)) {
       const name = generatedName(source).toLowerCase();
       if (
-        name === "mastervaluedatabase" ||
+        reservedTypeNames.has(name) ||
         (isMaster(source) &&
-          ([
-            "memorydatabase",
-            "databasebuilder",
-            "mastermemoryresolver",
-          ].includes(name) ||
+          (reservedMasterNames.has(name) ||
             declarations.some(
               (s) => s !== source && generatedName(s).toLowerCase() === name,
             )))
@@ -136,7 +212,10 @@ export function resolveMasterValues(input: Snapshot) {
         );
     }
     if (isMaster(source)) {
-      if (data.csharpName != null || !Array.isArray(data.fields))
+      if (
+        (data.csharpName != null && typeof data.csharpName !== "string") ||
+        !Array.isArray(data.fields)
+      )
         issue(["fields"], "マスター値には項目一覧と定義名を指定してください。");
       if (!["number", "string"].includes(data.keyMode))
         issue(["keyMode"], "キー方式を指定してください。");
@@ -148,6 +227,11 @@ export function resolveMasterValues(input: Snapshot) {
         issue(["records"], "マスター値には1件のレコードが必要です。");
       const seen = new Set<string>();
       fieldsOf(source).forEach((field, i) => {
+        if (field.name === singletonId)
+          issue(
+            ["fields", i, "name"],
+            "MasterValueRowIdは内部識別子のためプロパティ名に使用できません。",
+          );
         if (field.name === generatedName(source))
           issue(
             ["fields", i, "name"],

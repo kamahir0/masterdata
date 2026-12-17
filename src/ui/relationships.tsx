@@ -248,37 +248,59 @@ export function Relationships({
         </div>
         {!references.length && (
           <Typography.Text type="secondary">
-            表同士の外部キー参照を定義して、関連するレコードを連携できます。
+            {isMaster(source)
+              ? "マスター値の項目から別テーブルのレコードを参照できます。"
+              : "表同士の外部キー参照を定義して、関連するレコードを連携できます。"}
           </Typography.Text>
         )}
       </Card>
-      {isMaster(source) && <Card title="この定義の値を使うセル" size="small">
-        {usages.length ? <Space orientation="vertical">{usages.map(usage =>
-          <Button key={JSON.stringify([usage.source.id, usage.row, usage.column])} type="link"
-            onClick={() => onUsage(usage.source.id, usage.row, usage.column)}>
-            {usage.source.path} · {usage.row + 1} 行 · {usage.column}（キー {String(usage.key)}）
-          </Button>)}</Space> : <Typography.Text type="secondary">利用しているセルはありません。</Typography.Text>}
-      </Card>}
+      {isMaster(source) && (
+        <Card title="この定義の値を使うセル" size="small">
+          {usages.length ? (
+            <div className="usage-list">
+              {usages.map((usage) => (
+                <button
+                  type="button"
+                  key={JSON.stringify([usage.source.id, usage.row, usage.column])}
+                  className="usage-link"
+                  onClick={() => onUsage(usage.source.id, usage.row, usage.column)}
+                >
+                  <span className="usage-link-path">
+                    {usage.source.path} · {usage.row + 1} 行 · {usage.column}（キー{" "}
+                    {String(usage.key)}）
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Typography.Text type="secondary">
+              利用しているセルはありません。
+            </Typography.Text>
+          )}
+        </Card>
+      )}
       <Card title="コード生成" size="small">
-        <span>C#の型名</span>
-        <Entry
-          value={source.data.csharpName ?? ""}
-          label="C#の型名"
-          placeholder={isMaster(source) ? "定義名から自動生成" : "表名から自動生成"}
-          onCommit={(v) => {
-            const trimmed = v.trim();
-            session.change("C#の型名を編集", (s) => ({
-              ...s,
-              sources: s.sources.map((item) => {
-                if (item.id !== source.id) return item;
-                const data = { ...item.data };
-                if (trimmed) data.csharpName = trimmed;
-                else delete data.csharpName;
-                return { ...item, raw: undefined, data };
-              }),
-            }));
-          }}
-        />
+        <div className="codegen-field">
+          <label className="codegen-label">C#の型名</label>
+          <Entry
+            value={source.data.csharpName ?? ""}
+            label="C#の型名"
+            placeholder={isMaster(source) ? "定義名から自動生成" : "表名から自動生成"}
+            onCommit={(v) => {
+              const trimmed = v.trim();
+              session.change("C#の型名を編集", (s) => ({
+                ...s,
+                sources: s.sources.map((item) => {
+                  if (item.id !== source.id) return item;
+                  const data = { ...item.data };
+                  if (trimmed) data.csharpName = trimmed;
+                  else delete data.csharpName;
+                  return { ...item, raw: undefined, data };
+                }),
+              }));
+            }}
+          />
+        </div>
       </Card>
     </div>
   );

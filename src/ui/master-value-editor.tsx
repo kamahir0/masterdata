@@ -10,12 +10,14 @@ import {
 } from "antd";
 import {
   LinkOutlined,
+  LockOutlined,
   HolderOutlined,
   PlusOutlined,
   SearchOutlined,
   DeleteOutlined,
   UpOutlined,
   DownOutlined,
+  ExportOutlined,
 } from "@ant-design/icons";
 import {
   useMemo,
@@ -208,10 +210,14 @@ export function MasterValueEditor({
               : undefined
           }
         >
-          <label>
-            キー方式　
+          <div className="master-key-mode">
+            <span className="master-key-mode-label">
+              {locked && <LockOutlined aria-hidden />}
+              キー方式
+            </span>
             <Select
               aria-label="キー方式"
+              size="small"
               value={source.data.keyMode}
               disabled={locked}
               options={[
@@ -220,7 +226,7 @@ export function MasterValueEditor({
               ]}
               onChange={(v) => session.update(source.id, ["keyMode"], v)}
             />
-          </label>
+          </div>
         </Tooltip>
       </div>
       <div
@@ -314,7 +320,7 @@ export function MasterValueEditor({
                   />
                 </td>
                 <td {...cellProps(i, "type")}>
-                  <Space>
+                  <div className="master-type-cell">
                     <TypeSelect
                       snapshot={snapshot}
                       value={f.type}
@@ -328,7 +334,7 @@ export function MasterValueEditor({
                         session.update(source.id, ["fields", i], v)
                       }
                     />
-                  </Space>
+                  </div>
                 </td>
                 <td {...cellProps(i, "value")}>
                   <ValueControl
@@ -336,6 +342,7 @@ export function MasterValueEditor({
                     field={f}
                     value={source.data.records?.[0]?.[f.name]}
                     label={f.name + "の値"}
+                    placeholder="値を入力"
                     reference={recordOptions(snapshot, source, f)}
                     navigate={(option) => navigate(option.source)}
                     onChange={(v) =>
@@ -350,13 +357,14 @@ export function MasterValueEditor({
                     }
                   />
                 </td>
-                <td>
+                <td className="master-actions-cell">
                   <Space size={0}>
                     {[-1, 1].map((delta) => (
                       <Button
                         key={delta}
                         type="text"
                         size="small"
+                        className="master-row-action"
                         aria-label={delta < 0 ? "上へ" : "下へ"}
                         disabled={!!needle || !fields[i + delta]}
                         icon={delta < 0 ? <UpOutlined /> : <DownOutlined />}
@@ -366,7 +374,7 @@ export function MasterValueEditor({
                     <Button
                       type="text"
                       size="small"
-                      danger
+                      className="master-row-action master-row-delete"
                       aria-label={f.name + "を削除"}
                       icon={<DeleteOutlined />}
                       onClick={() => session.removeField(source.id, i)}
@@ -429,20 +437,33 @@ export function MasterReferenceCell({
     ? `${ref?.definition} / ${ref?.key}（${current ? text(current.value) : "参照エラー"}）`
     : "マスター値を参照";
   return (
-    <div className="master-reference-cell">
+    <div className={`master-reference-cell${linked ? " is-linked" : ""}`}>
       {!linked && <ValueControl {...props} />}
       <Popover
         trigger="click"
         open={open}
         onOpenChange={setOpen}
         content={
-          <Space orientation="vertical">
+          <div className="master-ref-popover">
+            {linked && (
+              <div className={`master-ref-preview${current ? "" : " is-broken"}`}>
+                <div className="master-ref-preview-meta">
+                  <span>
+                    {ref?.definition} / {String(ref?.key ?? "")}
+                  </span>
+                  {current && <code>{current.field.name}</code>}
+                </div>
+                <div className="master-ref-preview-value">
+                  {current ? text(current.value) || "（空文字）" : "参照先が見つからないか、型が一致しません。"}
+                </div>
+              </div>
+            )}
             <Select
               aria-label="参照するマスター値"
               showSearch
               optionFilterProp="label"
               placeholder="キー・プロパティ名で検索"
-              style={{ minWidth: 240 }}
+              style={{ width: "100%", minWidth: 260 }}
               value={undefined}
               options={candidates.map((x, i) => ({
                 value: i,
@@ -460,9 +481,11 @@ export function MasterReferenceCell({
               }}
             />
             {linked && (
-              <Space>
+              <div className="master-ref-actions">
                 {current && onOpenMaster && (
                   <Button
+                    size="small"
+                    icon={<ExportOutlined aria-hidden />}
                     onClick={() => {
                       setOpen(false);
                       onOpenMaster(current.source.id);
@@ -472,6 +495,7 @@ export function MasterReferenceCell({
                   </Button>
                 )}
                 <Button
+                  size="small"
                   onClick={() => {
                     props.onChange(
                       current
@@ -483,19 +507,33 @@ export function MasterReferenceCell({
                 >
                   直接値にする
                 </Button>
-              </Space>
+              </div>
             )}
-          </Space>
+          </div>
         }
       >
         <Button
           type="text"
           size="small"
+          className={
+            linked
+              ? `master-ref-chip${current ? "" : " is-broken"}`
+              : "master-ref-trigger"
+          }
           icon={<LinkOutlined />}
           aria-label={caption}
           title={caption}
         >
-          {linked && caption}
+          {linked && (
+            <span className="master-ref-chip-body">
+              <span className="master-ref-chip-value">
+                {current ? text(current.value) || "（空）" : "参照エラー"}
+              </span>
+              <span className="master-ref-chip-key">
+                {ref?.definition}/{String(ref?.key ?? "")}
+              </span>
+            </span>
+          )}
         </Button>
       </Popover>
     </div>

@@ -4108,4 +4108,10 @@ test("folder namespaces stop at the parent, confirm reactivation, and survive sa
   await expect.poll(async () => readConfig(await fs.readFile(path.join(root, "masterdata.toml"), "utf8")).namespaces?.root).toBe("PjName");
   await page.reload(); await open(); await select("Battle/Tutorial/Enemy");
   await expect(settings.locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
+  await settings.locator(".ant-drawer-close").click();
+  await selectSource("schema");
+  await page.getByRole("tab", { name: "キーと参照", exact: true }).click();
+  await expect(page.locator(".relationships code")).toHaveText("PjName.items");
+  await selectSource("rarity");
+  await expect(page.locator(".type-editor code")).toHaveText("PjName.types");
 });

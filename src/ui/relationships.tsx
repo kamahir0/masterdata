@@ -8,6 +8,11 @@ import { PlusOutlined } from "@ant-design/icons";
 import { type Snapshot, type Source, fieldsOf, tables } from "../core/types";
 import { session } from "../core/session";
 import { Entry } from "./inputs";
+import {
+  defaultNamespaces,
+  effectiveNamespace,
+  sourceFolder,
+} from "../core/namespaces";
 export function Relationships({
   source,
   snapshot,
@@ -253,6 +258,17 @@ export function Relationships({
           placeholder="表名から自動生成"
           onCommit={(v) => session.update(source.id, ["csharpName"], v)}
         />
+        <div>
+          <Typography.Text type="secondary">
+            生成先の名前空間{" "}
+            <code>
+              {effectiveNamespace(
+                snapshot.config.namespaces ?? defaultNamespaces,
+                sourceFolder(source.path),
+              )}
+            </code>
+          </Typography.Text>
+        </div>
       </Card>
     </div>
   );

@@ -25,6 +25,11 @@ import { useEditing } from "./editing";
 import { usePointerSort } from "./sortable";
 import { sourceKind } from "./source-icon";
 import { FieldEditor } from "./fields";
+import {
+  defaultNamespaces,
+  effectiveNamespace,
+  sourceFolder,
+} from "../core/namespaces";
 export function TypeEditor({
   source,
   snapshot,
@@ -95,6 +100,17 @@ export function TypeEditor({
           <Typography.Text type="secondary">
             項目を追加して、その場で名前や型を編集できます。
           </Typography.Text>
+          <div>
+            <Typography.Text type="secondary">
+              生成先の名前空間{" "}
+              <code>
+                {effectiveNamespace(
+                  snapshot.config.namespaces ?? defaultNamespaces,
+                  sourceFolder(source.path),
+                )}
+              </code>
+            </Typography.Text>
+          </div>
         </div>
       </div>
       {kind === "custom" ? (

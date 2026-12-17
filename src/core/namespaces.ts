@@ -49,3 +49,39 @@ export function namespaceError(ns: Namespaces, folder: string) {
       return `「${path}」をC#名前空間に使えません。名前を変更するか、このフォルダをOFFにしてください。`;
   }
 }
+export function renameNamespaceFolders(
+  ns: Namespaces | undefined,
+  oldPath: string,
+  newPath: string,
+): Namespaces | undefined {
+  if (!ns) return ns;
+  let changed = false;
+  const folders: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(ns.folders)) {
+    const next =
+      key === oldPath
+        ? newPath
+        : key.startsWith(`${oldPath}/`)
+          ? newPath + key.slice(oldPath.length)
+          : key;
+    if (next !== key) changed = true;
+    folders[next] = value;
+  }
+  return changed ? { ...ns, folders } : ns;
+}
+export function removeNamespaceFolders(
+  ns: Namespaces | undefined,
+  paths: string[],
+): Namespaces | undefined {
+  if (!ns) return ns;
+  let changed = false;
+  const folders: Record<string, boolean> = {};
+  for (const [key, value] of Object.entries(ns.folders)) {
+    if (paths.some((p) => key === p || key.startsWith(`${p}/`))) {
+      changed = true;
+      continue;
+    }
+    folders[key] = value;
+  }
+  return changed ? { ...ns, folders } : ns;
+}

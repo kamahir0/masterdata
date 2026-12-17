@@ -710,3 +710,47 @@ test("source creation/move rejects hidden names and embedded Windows paths witho
     assert.equal(s.state, before);
   } finally { await fs.rm(root, { recursive: true }); }
 });
+
+test("folder rename and delete track namespace folder settings with Undo, while file moves keep destination settings", async () => {
+  const { project, root } = await sample();
+  try {
+    const s = new Session();
+    s.load(project);
+    s.change("名前空間設定", (snapshot) => ({
+      ...snapshot,
+      folders: [...snapshot.folders, "Battle", "Battle/Tutorial"],
+      config: {
+        ...snapshot.config,
+        namespaces: {
+          root: "PjName",
+          useFolders: true,
+          folders: { Battle: true, "Battle/Tutorial": false },
+        },
+      },
+    }));
+    s.move("Battle", "Combat");
+    assert.deepEqual(s.state.snapshot.config.namespaces?.folders, {
+      Combat: true,
+      "Combat/Tutorial": false,
+    });
+    s.undo();
+    assert.deepEqual(s.state.snapshot.config.namespaces?.folders, {
+      Battle: true,
+      "Battle/Tutorial": false,
+    });
+    s.move("items/schema.yaml", "Battle/schema.yaml");
+    assert.deepEqual(s.state.snapshot.config.namespaces?.folders, {
+      Battle: true,
+      "Battle/Tutorial": false,
+    });
+    s.remove(["Battle"]);
+    assert.deepEqual(s.state.snapshot.config.namespaces?.folders, {});
+    s.undo();
+    assert.deepEqual(s.state.snapshot.config.namespaces?.folders, {
+      Battle: true,
+      "Battle/Tutorial": false,
+    });
+  } finally {
+    await fs.rm(root, { recursive: true });
+  }
+});

@@ -106,6 +106,28 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
     let all_tables = tables(&snapshot);
     let all_types = type_sources(&snapshot);
     let mut names: HashMap<String, Source> = HashMap::new();
+    let mut namespace_segments: HashSet<String> = HashSet::new();
+    if let Some(ns) = &snapshot.config.namespaces {
+        for source in &snapshot.sources {
+            if source.syntax_error.is_some() || !source.data.is_object() {
+                continue;
+            }
+            let kind = source
+                .data
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !matches!(kind, "schema" | "type") {
+                continue;
+            }
+            let full = ns.for_source(&source.path);
+            if let Some(rest) = full.strip_prefix(&format!("{}.", ns.root)) {
+                for seg in rest.split('.') {
+                    namespace_segments.insert(seg.to_string());
+                }
+            }
+        }
+    }
 
     for source in &snapshot.sources {
         if let Some(err) = &source.syntax_error {
@@ -191,6 +213,15 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                     vec![],
                     "生成する型名は英字・数字・_で指定してください。".to_string(),
                     "NAME",
+                );
+            } else if namespace_segments.contains(&generated_name) {
+                add(
+                    source,
+                    vec![],
+                    format!(
+                        "型名「{generated_name}」が名前空間のフォルダ名と重複しています。C#の型名またはフォルダ名を変更するか、フォルダの名前空間反映をOFFにしてください。"
+                    ),
+                    "NAMESPACE",
                 );
             }
         }

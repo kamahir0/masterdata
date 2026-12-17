@@ -750,6 +750,26 @@ test("folder rename and delete track namespace folder settings with Undo, while 
       Battle: true,
       "Battle/Tutorial": false,
     });
+    s.move("quests", "Quest");
+    assert(
+      validate(s.state.snapshot).some(
+        (p) => p.code === "NAMESPACE" && p.message.includes("型名「Quest」"),
+      ),
+    );
+    s.change("QuestフォルダOFF", (snapshot) => ({
+      ...snapshot,
+      config: {
+        ...snapshot.config,
+        namespaces: {
+          ...snapshot.config.namespaces!,
+          folders: { ...snapshot.config.namespaces!.folders, Quest: false },
+        },
+      },
+    }));
+    assert.deepEqual(
+      validate(s.state.snapshot).filter((p) => p.code === "NAMESPACE"),
+      [],
+    );
   } finally {
     await fs.rm(root, { recursive: true });
   }

@@ -4082,32 +4082,27 @@ test("window close discard and save failure protect data", async () => {
 });
 
 test("folder namespaces stop at the parent, confirm reactivation, and survive save and reopen", async () => {
-  const settings = page.getByRole("dialog", {name: "プロジェクト設定"});
-  const open = () => page.getByRole("button", {name: "プロジェクト設定", exact: true}).click();
-  const select = async (path: string) => {
-    await settings.getByRole("combobox", {name: "名前空間の対象フォルダ"}).click();
-    await page.locator(".ant-select-item-option").filter({hasText: new RegExp("^" + path + "$")}).click();
-  };
+  const settings = page.getByRole("dialog", { name: "プロジェクト設定" });
+  const open = () => page.getByRole("button", { name: "プロジェクト設定", exact: true }).click();
+  const row = (folder: string) => settings.locator(`[data-namespace-folder="${folder}"]`);
   await open();
-  const rootInput = settings.getByRole("textbox", {name: "ルート名前空間"});
+  const rootInput = settings.getByRole("textbox", { name: "ルート名前空間" });
   await rootInput.fill("PjName"); await rootInput.press("Enter");
-  await settings.getByRole("switch", {name: "フォルダ構成を既定で反映"}).click();
-  const toggle = settings.getByRole("switch", {name: "このフォルダ名を名前空間に含める"});
-  await select("Battle/Tutorial");
-  await toggle.click();
-  await select("Battle/Tutorial/Enemy");
-  await expect(settings.locator("code")).toHaveText("PjName.Battle");
-  await toggle.click();
-  await page.getByRole("button", {name: "キャンセル", exact: true}).click();
-  await expect(toggle).not.toBeChecked();
-  await toggle.click();
-  await page.getByRole("button", {name: "まとめてONにする"}).click();
-  await expect(settings.locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
+  await settings.getByRole("switch", { name: "フォルダ構成を既定で反映" }).click();
+  await settings.getByRole("switch", { name: "Battle/Tutorialを名前空間に含める" }).click();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle");
+  const enemyToggle = settings.getByRole("switch", { name: "Battle/Tutorial/Enemyを名前空間に含める" });
+  await enemyToggle.click();
+  await page.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(enemyToggle).not.toBeChecked();
+  await enemyToggle.click();
+  await page.getByRole("button", { name: "まとめてONにする" }).click();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
   await settings.locator(".ant-drawer-close").click();
   await saveAll();
   await expect.poll(async () => readConfig(await fs.readFile(path.join(root, "masterdata.toml"), "utf8")).namespaces?.root).toBe("PjName");
-  await page.reload(); await open(); await select("Battle/Tutorial/Enemy");
-  await expect(settings.locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
+  await page.reload(); await open();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
   await settings.locator(".ant-drawer-close").click();
   await selectSource("schema");
   await page.getByRole("tab", { name: "キーと参照", exact: true }).click();

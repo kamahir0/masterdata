@@ -100,16 +100,14 @@ export function TypeEditor({
           <Typography.Text type="secondary">
             項目を追加して、その場で名前や型を編集できます。
           </Typography.Text>
-          <div>
-            <Typography.Text type="secondary">
-              生成先の名前空間{" "}
-              <code>
-                {effectiveNamespace(
-                  snapshot.config.namespaces ?? defaultNamespaces,
-                  sourceFolder(source.path),
-                )}
-              </code>
-            </Typography.Text>
+          <div className="codegen-namespace">
+            <span>生成先の名前空間</span>
+            <code>
+              {effectiveNamespace(
+                snapshot.config.namespaces ?? defaultNamespaces,
+                sourceFolder(source.path),
+              )}
+            </code>
           </div>
         </div>
       </div>

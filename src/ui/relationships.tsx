@@ -251,23 +251,23 @@ export function Relationships({
         )}
       </Card>
       <Card title="コード生成" size="small">
-        <span>C#の型名</span>
-        <Entry
-          value={source.data.csharpName ?? ""}
-          label="C#の型名"
-          placeholder="表名から自動生成"
-          onCommit={(v) => session.update(source.id, ["csharpName"], v)}
-        />
-        <div>
-          <Typography.Text type="secondary">
-            生成先の名前空間{" "}
+        <div className="codegen-field">
+          <label className="codegen-label">C#の型名</label>
+          <Entry
+            value={source.data.csharpName ?? ""}
+            label="C#の型名"
+            placeholder="表名から自動生成"
+            onCommit={(v) => session.update(source.id, ["csharpName"], v)}
+          />
+          <div className="codegen-namespace">
+            <span>生成先の名前空間</span>
             <code>
               {effectiveNamespace(
                 snapshot.config.namespaces ?? defaultNamespaces,
                 sourceFolder(source.path),
               )}
             </code>
-          </Typography.Text>
+          </div>
         </div>
       </Card>
     </div>

@@ -1812,3 +1812,177 @@ button:focus-visible,
 .display-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .display-error { cursor: pointer; font-weight: bold; color: var(--danger, #b44a37); background: transparent; border: 0; }
 .column-badges button { font: inherit; color: var(--muted); cursor: pointer; background: transparent; border: 0; }
+.namespace-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.namespace-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.namespace-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin: 0 !important;
+}
+.namespace-default-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}
+.namespace-default-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+.namespace-default-hint {
+  font-size: 11px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.namespace-folders-section {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.namespace-folders-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.namespace-folders-count {
+  font-size: 11px;
+  color: var(--muted);
+}
+.namespace-tree {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--surface);
+  max-height: 280px;
+  overflow-y: auto;
+}
+.namespace-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  transition: background-color 0.12s ease;
+}
+.namespace-row:last-child {
+  border-bottom: 0;
+}
+.namespace-row:hover {
+  background: color-mix(in srgb, var(--accent) 4%, transparent);
+}
+.namespace-row.is-blocked {
+  background: color-mix(in srgb, var(--subtle) 65%, transparent);
+}
+.namespace-row-main {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.namespace-row-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.namespace-folder-icon {
+  color: var(--muted);
+  font-size: 13px;
+  flex-shrink: 0;
+}
+.namespace-row.is-active .namespace-folder-icon {
+  color: var(--accent);
+}
+.namespace-folder-segment {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.namespace-row.is-blocked .namespace-folder-segment {
+  color: var(--muted);
+}
+.namespace-effective {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.namespace-pill {
+  font-size: 10px;
+  line-height: 1.4;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  color: var(--accent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.namespace-pill.is-muted {
+  border-color: var(--line);
+  background: var(--subtle);
+  color: var(--muted);
+}
+.namespace-error {
+  font-size: 11px;
+  color: #cf5846;
+}
+.namespace-row-controls {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+.namespace-reset {
+  color: var(--muted) !important;
+}
+.namespace-empty {
+  padding: 14px;
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.codegen-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.codegen-label {
+  font-size: 12px;
+  color: var(--muted);
+}
+.codegen-namespace {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.codegen-namespace code {
+  font-size: 12px;
+  color: var(--ink);
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--subtle);
+  border: 1px solid var(--line);
+}

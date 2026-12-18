@@ -6,7 +6,6 @@ import {
   Select,
   Space,
   Table,
-  Tag,
   Typography,
 } from "antd";
 import {
@@ -23,7 +22,6 @@ import { Entry, parseInput } from "./inputs";
 import { identity } from "../core/identity";
 import { useEditing } from "./editing";
 import { usePointerSort } from "./sortable";
-import { sourceKind } from "./source-icon";
 import { FieldEditor } from "./fields";
 import {
   defaultNamespaces,
@@ -82,24 +80,24 @@ export function TypeEditor({
   if (!kind) return null;
   return (
     <div className="type-editor editor-scroll" key={source.id} ref={root}>
-      <div className="section-intro">
-        <div>
-          <Tag
-            className="source-kind-label"
-            data-source-kind={sourceKind(source)}
-          >
-            {kind === "custom"
-              ? "Custom Type"
-              : kind === "valueObject"
-                ? "Value Object"
-                : kind === "flags"
-                  ? "Flags"
-                  : "Enum"}
-          </Tag>
-          <Typography.Title level={3}>型を定義する</Typography.Title>
-          <Typography.Text type="secondary">
-            項目を追加して、その場で名前や型を編集できます。
-          </Typography.Text>
+      <div className="type-editor-frame">
+        <div className="type-editor-bar">
+          {kind !== "custom" && (
+            <div className="underlying">
+              <span>基になる型</span>
+              <Select
+                aria-label="基になる型"
+                value={definition.underlying}
+                options={(kind === "valueObject"
+                  ? ["int", "uint", "long", "ulong", "string"]
+                  : ["int", "uint", "long", "ulong"]
+                ).map((value) => ({ value, label: value }))}
+                onChange={(v) =>
+                  session.update(source.id, [kind, "underlying"], v)
+                }
+              />
+            </div>
+          )}
           <div className="codegen-namespace">
             <span>生成先の名前空間</span>
             <code>
@@ -110,40 +108,23 @@ export function TypeEditor({
             </code>
           </div>
         </div>
-      </div>
-      {kind === "custom" ? (
-        <FieldEditor source={source} snapshot={snapshot} />
-      ) : (
-        <>
-          <div className="underlying">
-            <span>基になる型</span>
-            <Select
-              aria-label="基になる型"
-              value={definition.underlying}
-              options={(kind === "valueObject"
-                ? ["int", "uint", "long", "ulong", "string"]
-                : ["int", "uint", "long", "ulong"]
-              ).map((value) => ({ value, label: value }))}
-              onChange={(v) =>
-                session.update(source.id, [kind, "underlying"], v)
-              }
-            />
-          </div>
-          {kind === "valueObject" ? (
-            <Card className="value-object-info">
-              <Typography.Paragraph>
-                同じ数値や文字列でも、用途の異なるIDを別の型として扱えます。
-              </Typography.Paragraph>
-              <Typography.Text type="secondary">
-                例: ItemId と QuestId を取り違えないための型です。
-              </Typography.Text>
-            </Card>
-          ) : (
-            <div
-              className="definition-table"
-              data-motion-layout="definition-frame"
-              data-motion-size="height"
-            >
+        {kind === "custom" ? (
+          <FieldEditor source={source} snapshot={snapshot} />
+        ) : kind === "valueObject" ? (
+          <Card className="value-object-info">
+            <Typography.Paragraph>
+              同じ数値や文字列でも、用途の異なるIDを別の型として扱えます。
+            </Typography.Paragraph>
+            <Typography.Text type="secondary">
+              例: ItemId と QuestId を取り違えないための型です。
+            </Typography.Text>
+          </Card>
+        ) : (
+          <div
+            className="definition-table"
+            data-motion-layout="definition-frame"
+            data-motion-size="height"
+          >
               <Table<any>
                 size="small"
                 pagination={false}
@@ -266,9 +247,8 @@ export function TypeEditor({
                 </Button>
               </div>
             </div>
-          )}
-        </>
-      )}
+        )}
+      </div>
     </div>
   );
 }

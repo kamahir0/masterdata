@@ -1,6 +1,6 @@
 # CLI Authoring and Automation
 
-Status: Approved
+Status: Implemented
 
 Approval mode: Agent-autonomous
 Basis: 2026-10-20〜2026-10-21 HumanのCLI設計決定とRust採用指示。別passでAIエージェントファーストの操作体系、順序・YAML AST・64bit整数・`$tags` 保持、一部破損・診断エラー時の通過と品質ゲートの境界、複数ファイル追加先と古いBuildのPublish防止、RustネイティブCLIとGUIの責務境界をchallenge reviewし、Blockingなし。Human gate: None within delegated scope。

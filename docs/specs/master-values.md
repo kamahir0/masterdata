@@ -1,6 +1,6 @@
 # マスター値 — 単独の値の定義と利用
 
-Status: Approved
+Status: Implemented
 
 Approval mode: Agent-autonomous
 

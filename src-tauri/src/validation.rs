@@ -1,8 +1,8 @@
 use crate::model::{
-    fields_of, tables, type_kind, type_source, type_sources, Data, Field, PathKey, Problem,
-    Snapshot, Source, PRIMITIVES,
+    fields_of, tables, type_kind, type_sources, Data, Field, PathKey, Problem, Snapshot, Source,
+    PRIMITIVES,
 };
-use crate::schema::{in_profile, primitive_of};
+use crate::schema::profile_with_indices;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
@@ -54,7 +54,7 @@ pub fn valid_identifier(name: &str) -> bool {
     if !(first.is_ascii_alphabetic() || first == '_') {
         return false;
     }
-    chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+    chars.all(|c| c.is_ascii_alphanumeric() || c == '_') && namespace_segment(name)
 }
 
 pub fn namespace_segment(name: &str) -> bool {
@@ -85,13 +85,59 @@ pub fn public_name(name: &str) -> String {
     out
 }
 
+fn generated_type(source: &Source) -> String {
+    let data = &source.data;
+    if data.get("kind").and_then(Data::as_str) == Some("type") {
+        return data
+            .get("name")
+            .and_then(Data::as_str)
+            .unwrap_or("")
+            .to_string();
+    }
+    data.get("csharpName")
+        .and_then(Data::as_str)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .unwrap_or_else(|| public_name(data.get("table").and_then(Data::as_str).unwrap_or("")))
+}
+
+type Types<'a> = HashMap<&'a str, &'a Source>;
+
+fn primitive<'a>(types: &'a Types, field: &'a Field) -> &'a str {
+    types
+        .get(field.r#type.as_str())
+        .and_then(|t| t.data.get("valueObject"))
+        .and_then(|v| v.get("underlying"))
+        .and_then(Data::as_str)
+        .unwrap_or(&field.r#type)
+}
+
 pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
-    let snapshot = if !profile.is_empty() {
-        in_profile(input, profile)
-    } else {
-        input.clone()
-    };
-    let (snapshot, mut problems) = crate::master_values::resolve(&snapshot);
+    if profile.is_empty() {
+        return validate_resolved(input).1;
+    }
+    let (filtered, indices) = profile_with_indices(input, profile);
+    let (_, mut problems) = validate_resolved(&filtered);
+    for problem in &mut problems {
+        if let [PathKey::Key(key), PathKey::Index(i), ..] = problem.path.as_mut_slice() {
+            if key == "records" {
+                if let Some(original) = indices.get(&problem.source).and_then(|rows| rows.get(*i)) {
+                    *i = *original;
+                }
+            }
+        }
+    }
+    problems
+}
+
+pub(crate) fn validate_resolved(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
+    let (snapshot, mut problems) = crate::master_values::resolve(input);
+    let masters: HashSet<_> = input
+        .sources
+        .iter()
+        .filter(|s| crate::master_values::is_master(s))
+        .map(|s| &s.id)
+        .collect();
     let mut add = |source: &Source, path: Vec<PathKey>, message: String, code: &str| {
         if problems.len() < 2000 {
             problems.push(Problem {
@@ -105,7 +151,12 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
 
     let all_tables = tables(&snapshot);
     let all_types = type_sources(&snapshot);
-    let mut names: HashMap<String, Source> = HashMap::new();
+    let types: Types = all_types
+        .iter()
+        .filter_map(|s| Some((s.data.get("name")?.as_str()?, s)))
+        .collect();
+    let mut names = HashSet::new();
+    let mut generated: HashMap<String, &Source> = HashMap::new();
     let mut namespace_segments: HashSet<String> = HashSet::new();
     if let Some(ns) = &snapshot.config.namespaces {
         for source in &snapshot.sources {
@@ -185,7 +236,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             let name_str = decl_val.and_then(|v| v.as_str()).unwrap_or("");
             if name_str.is_empty() {
                 add(source, vec![], "名前を入力してください。".to_string(), "NAME");
-            } else if names.contains_key(&format!("{kind}:{name_str}")) {
+            } else if names.contains(&format!("{kind}:{name_str}")) {
                 add(
                     source,
                     vec![],
@@ -194,19 +245,48 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 );
             }
             let key_str = decl_val.map(|v| v.text()).unwrap_or_default();
-            names.insert(format!("{kind}:{key_str}"), source.clone());
-
-            let generated_name = if kind == "schema" {
-                source
+            names.insert(format!("{kind}:{key_str}"));
+            let generated_name = generated_type(source);
+            let folded = generated_name.to_ascii_lowercase();
+            if matches!(
+                folded.as_str(),
+                "memorydatabase"
+                    | "databasebuilder"
+                    | "mastermemoryresolver"
+                    | "mastervaluedatabase"
+                    | "memorydatabasemastervalueextensions"
+                    | "mastermemory.options"
+            ) {
+                add(
+                    source,
+                    vec![],
+                    format!(
+                        "{} の生成名「{generated_name}」は予約されています。",
+                        source.path
+                    ),
+                    "NAME",
+                );
+            }
+            if let Some(other) = generated.get(&folded) {
+                let message = format!("生成するC#名またはファイル名「{generated_name}.g.cs」が重複しています（{}、{}）。", other.path, source.path);
+                add(other, vec![], message.clone(), "NAME");
+                add(source, vec![], message, "NAME");
+            } else {
+                generated.insert(folded, source);
+            }
+            if kind == "schema"
+                && source
                     .data
                     .get("csharpName")
-                    .and_then(|v| v.as_str())
-                    .filter(|s| !s.is_empty())
-                    .map(str::to_string)
-                    .unwrap_or_else(|| public_name(&key_str))
-            } else {
-                name_str.to_string()
-            };
+                    .is_some_and(|v| !matches!(v, Data::Null | Data::Str(_) | Data::Undefined))
+            {
+                add(
+                    source,
+                    vec!["csharpName".into()],
+                    "C#名には文字列を指定してください。".into(),
+                    "NAME",
+                );
+            }
             if !valid_identifier(&generated_name) {
                 add(
                     source,
@@ -229,7 +309,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
 
     #[allow(clippy::too_many_arguments)]
     fn check_field_value(
-        snapshot: &Snapshot,
+        types: &Types,
         source: &Source,
         path: Vec<PathKey>,
         field: &Field,
@@ -282,14 +362,14 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             for (i, item) in arr.iter().enumerate() {
                 let mut sub_path = path.clone();
                 sub_path.push(PathKey::from(i));
-                check_field_value(snapshot, source, sub_path, &elem_field, Some(item), seen, add);
+                check_field_value(types, source, sub_path, &elem_field, Some(item), seen, add);
             }
             return;
         }
 
-        let t_src = type_source(snapshot, &field.r#type);
-        let kind = type_kind(t_src.as_ref());
-        let primitive = primitive_of(snapshot, field);
+        let t_src = types.get(field.r#type.as_str()).copied();
+        let kind = type_kind(t_src);
+        let primitive = primitive(types, field);
 
         if primitive == "string" {
             if val.as_str().is_none() {
@@ -313,7 +393,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             }
             return;
         }
-        if let Some((min, max)) = int_range(&primitive) {
+        if let Some((min, max)) = int_range(primitive) {
             let ok = val
                 .as_i128()
                 .map(|n| n >= min && n <= max)
@@ -432,7 +512,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 let mut sub_path = path.clone();
                 sub_path.push(PathKey::from(f.name.clone()));
                 check_field_value(
-                    snapshot,
+                    types,
                     source,
                     sub_path,
                     &f,
@@ -456,11 +536,10 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
         );
     }
 
-    let mut schema_and_types: Vec<Source> = all_tables.iter().map(|t| t.source.clone()).collect();
-    schema_and_types.extend(all_types.clone());
-
-    for source in &schema_and_types {
+    for source in all_tables.iter().map(|t| &t.source).chain(&all_types) {
         let fields = fields_of(source);
+        let owner = generated_type(source);
+        let mut members = HashSet::from([owner.clone()]);
         let mut field_names = HashSet::new();
         let mut field_keys = HashSet::new();
         let container: Vec<PathKey> = if source.data.get("custom").is_some() {
@@ -481,6 +560,14 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                     "FIELD",
                 );
             }
+            let property = if masters.contains(&source.id) {
+                field.name.clone()
+            } else {
+                public_name(&field.name)
+            };
+            if !valid_identifier(&property) || !members.insert(property.clone()) {
+                add(source, name_path.clone(), format!("生成プロパティ「{property}」が不正または型名・他のメンバーと重複しています。"), "FIELD");
+            }
             if !valid_identifier(&field.name) {
                 add(
                     source,
@@ -499,14 +586,14 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 add(
                     source,
                     key_path,
-                    "シリアライズ番号は重複しない0以上の整数にしてください。".to_string(),
+                    "シリアライズ番号は重複しない0以上のInt32整数にしてください。".to_string(),
                     "KEY",
                 );
             }
             field_keys.insert(key);
 
             if !PRIMITIVES.contains(&field.r#type.as_str())
-                && type_source(&snapshot, &field.r#type).is_none()
+                && !types.contains_key(field.r#type.as_str())
             {
                 let mut type_path = container.clone();
                 type_path.push(PathKey::from(i));
@@ -520,6 +607,29 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             }
         }
 
+        if let Some(refs) = source.data.get("references").and_then(Data::as_array) {
+            for (i, reference) in refs.iter().enumerate() {
+                let method = reference
+                    .get("csharpName")
+                    .and_then(Data::as_str)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "Get{}",
+                            public_name(reference.get("name").and_then(Data::as_str).unwrap_or(""))
+                        )
+                    });
+                if !members.insert(method.clone()) {
+                    add(
+                        source,
+                        vec!["references".into(), i.into()],
+                        format!("生成メソッド「{method}」が型名・他のメンバーと重複しています。"),
+                        "NAME",
+                    );
+                }
+            }
+        }
         let kind = type_kind(Some(source));
         let src_kind = source.data.get("kind").and_then(|v| v.as_str()).unwrap_or("");
         if src_kind == "type" {
@@ -598,7 +708,11 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             let range = int_range(underlying);
             for (i, m) in members.iter().enumerate() {
                 let m_name = m.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                if !valid_identifier(m_name) || m_names.contains(m_name) {
+                if !valid_identifier(m_name)
+                    || m_name == owner
+                    || m_name == "value__"
+                    || m_names.contains(m_name)
+                {
                     add(
                         source,
                         vec![
@@ -693,6 +807,17 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
         }
 
         if kind == Some("valueObject") {
+            if matches!(
+                owner.as_str(),
+                "Value" | "ToString" | "Equals" | "GetHashCode" | "CompareTo"
+            ) {
+                add(
+                    source,
+                    vec!["name".into()],
+                    format!("型名「{owner}」がValueObjectの生成メンバーと重複しています。"),
+                    "NAME",
+                );
+            }
             let u = source
                 .data
                 .get("valueObject")
@@ -711,7 +836,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
     }
 
     fn visit_cycle(
-        snapshot: &Snapshot,
+        types: &Types,
         name: &str,
         stack: &HashSet<String>,
         origin: &Source,
@@ -726,7 +851,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             );
             return;
         }
-        let Some(src) = type_source(snapshot, name) else {
+        let Some(src) = types.get(name) else {
             return;
         };
         if src.data.get("custom").is_none() {
@@ -735,13 +860,13 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
         let mut next = stack.clone();
         next.insert(name.to_string());
         for f in fields_of(&src) {
-            visit_cycle(snapshot, &f.r#type, &next, origin, add);
+            visit_cycle(types, &f.r#type, &next, origin, add);
         }
     }
 
     for s in &all_types {
         let t_name = s.data.get("name").map(|v| v.text()).unwrap_or_default();
-        visit_cycle(&snapshot, &t_name, &HashSet::new(), s, &mut add);
+        visit_cycle(&types, &t_name, &HashSet::new(), s, &mut add);
     }
 
     for table in &all_tables {
@@ -774,7 +899,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 }
                 for f in &table.fields {
                     check_field_value(
-                        &snapshot,
+                        &types,
                         source,
                         vec![
                             PathKey::from("records"),
@@ -805,9 +930,9 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             );
         }
 
-        let mut all_keys: Vec<&Data> = Vec::new();
+        let mut all_keys = Vec::new();
         if let Some(pk) = pk_val.filter(|v| !v.is_null_or_undefined()) {
-            all_keys.push(pk);
+            all_keys.push((None, pk));
         }
         if let Some(sk_arr) = table
             .source
@@ -815,18 +940,18 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             .get("secondaryKeys")
             .and_then(|v| v.as_array())
         {
-            for sk in sk_arr {
-                if !sk.is_null_or_undefined() {
-                    all_keys.push(sk);
-                }
-            }
+            all_keys.extend(sk_arr.iter().enumerate().map(|(i, sk)| (Some(i), sk)));
         }
 
-        for (key_index, key) in all_keys.iter().enumerate() {
+        for (key_index, key) in all_keys {
+            let key_path: Vec<PathKey> = match key_index {
+                Some(i) => vec!["secondaryKeys".into(), i.into()],
+                None => vec!["primaryKey".into()],
+            };
             let Some(k_fields_arr) = key.get("fields").and_then(|v| v.as_array()) else {
                 add(
                     &table.source,
-                    vec![PathKey::from("primaryKey")],
+                    key_path.clone(),
                     "キーの項目を選択してください。".to_string(),
                     "KEY",
                 );
@@ -835,7 +960,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             if k_fields_arr.is_empty() {
                 add(
                     &table.source,
-                    vec![PathKey::from("primaryKey")],
+                    key_path.clone(),
                     "キーの項目を選択してください。".to_string(),
                     "KEY",
                 );
@@ -845,22 +970,23 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 .iter()
                 .map(|x| x.text())
                 .collect();
+            let mut valid = true;
             for name in &k_fields {
                 let field = table.fields.iter().find(|f| &f.name == name);
                 let valid_key_field = if let Some(f) = field {
-                    let base = primitive_of(&snapshot, f);
+                    let base = primitive(&types, f);
                     !f.array
                         && !f.nullable
-                        && (matches!(base.as_str(), "int" | "uint" | "long" | "ulong" | "string")
-                            || type_kind(type_source(&snapshot, &f.r#type).as_ref())
-                                == Some("enum"))
+                        && (matches!(base, "int" | "uint" | "long" | "ulong" | "string")
+                            || type_kind(types.get(f.r#type.as_str()).copied()) == Some("enum"))
                 } else {
                     false
                 };
                 if !valid_key_field {
+                    valid = false;
                     add(
                         &table.source,
-                        vec![PathKey::from("primaryKey")],
+                        key_path.clone(),
                         format!("キー「{name}」は必須の整数・文字列・ID・Enum項目にしてください。"),
                         "KEY",
                     );
@@ -871,7 +997,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 .get("nonUnique")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
-            if non_unique && key_index > 0 {
+            if !valid || (non_unique && key_index.is_some()) {
                 continue;
             }
             let mut used = HashSet::new();
@@ -901,7 +1027,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             .get("references")
             .and_then(|v| v.as_array())
         {
-            for reference in refs {
+            for (ref_index, reference) in refs.iter().enumerate() {
                 let ref_name = reference
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -915,7 +1041,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 {
                     add(
                         &table.source,
-                        vec![PathKey::from("references")],
+                        vec!["references".into(), ref_index.into()],
                         "参照の名前は英字・数字・_で指定してください。".to_string(),
                         "NAME",
                     );
@@ -941,7 +1067,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 else {
                     add(
                         &table.source,
-                        vec![PathKey::from("references")],
+                        vec!["references".into(), ref_index.into()],
                         format!("参照「{ref_name}」の表と項目を設定してください。"),
                         "REFERENCE",
                     );
@@ -958,13 +1084,31 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 {
                     add(
                         &table.source,
-                        vec![PathKey::from("references")],
+                        vec!["references".into(), ref_index.into()],
                         format!("参照「{ref_name}」の表と項目を設定してください。"),
                         "REFERENCE",
                     );
                     continue;
                 }
 
+                let own = own_f
+                    .iter()
+                    .filter_map(|n| table.fields.iter().find(|f| &f.name == n))
+                    .collect::<Vec<_>>();
+                if own.iter().any(|f| f.array || f.nullable != own[0].nullable)
+                    || target_f
+                        .iter()
+                        .any(|n| target_tbl.fields.iter().any(|f| &f.name == n && f.array))
+                {
+                    add(
+                        &table.source,
+                        vec!["references".into(), ref_index.into()],
+                        "配列は参照キーにできません。複合参照のnullableは全項目で揃えてください。"
+                            .into(),
+                        "REFERENCE",
+                    );
+                    continue;
+                }
                 let type_mismatch = own_f.iter().enumerate().any(|(i, n)| {
                     let own_t = table.fields.iter().find(|f| &f.name == n).map(|f| &f.r#type);
                     let tgt_t = target_tbl
@@ -977,7 +1121,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 if type_mismatch {
                     add(
                         &table.source,
-                        vec![PathKey::from("references")],
+                        vec!["references".into(), ref_index.into()],
                         "参照元と参照先の項目の型を揃えてください。".to_string(),
                         "REFERENCE",
                     );
@@ -1008,7 +1152,7 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                 if !target_keys.iter().any(|k| k == &target_f) {
                     add(
                         &table.source,
-                        vec![PathKey::from("references")],
+                        vec!["references".into(), ref_index.into()],
                         "参照先に対応するキーがありません。".to_string(),
                         "REFERENCE",
                     );
@@ -1056,5 +1200,131 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
         }
     }
 
-    problems
+    (snapshot, problems)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{model::default_config, yaml::parse_source};
+
+    fn diagnose(definitions: &[&str]) -> Vec<Problem> {
+        let sources = definitions
+            .iter()
+            .enumerate()
+            .map(|(i, text)| {
+                let source = parse_source(&format!("file{i}.yaml"), text, Some(i.to_string()));
+                assert_eq!(source.syntax_error, None, "{text}");
+                source
+            })
+            .collect();
+        validate(
+            &Snapshot {
+                config: default_config("Test"),
+                folders: vec![],
+                sources,
+            },
+            "",
+        )
+    }
+
+    #[test]
+    fn collisions_report_both_paths_across_kinds_case_and_aliases() {
+        let base = "kind: schema\ntable: foo_bar\nfields: [{name: id, type: int}]\nprimaryKey: {fields: [id]}";
+        for other in [
+            "kind: type\nname: FooBar\ncustom: {fields: []}",
+            "kind: schema\ntable: fooBar\nfields: []",
+            "kind: schema\ntable: another\ncsharpName: FOOBAR\nfields: []",
+            "kind: masterValue\ntable: settings\ncsharpName: foobar\nkeyMode: number\nfields: []\nrecords: [{}]",
+        ] {
+            let problems = diagnose(&[base, other]);
+            for id in ["0", "1"] {
+                assert!(problems.iter().any(|p| p.source == id && p.message.contains("file0.yaml") && p.message.contains("file1.yaml")), "{problems:?}");
+            }
+        }
+        assert!(
+            diagnose(&["kind: type\nname: Value\nvalueObject: {underlying: string}"])
+                .iter()
+                .any(|p| p.code == "NAME")
+        );
+        for name in [
+            "MemoryDatabase",
+            "mastervaluedatabase",
+            "DatabaseBuilder",
+            "MasterMemoryResolver",
+            "MemoryDatabaseMasterValueExtensions",
+            "class",
+        ] {
+            assert!(
+                diagnose(&[&format!("kind: type\nname: {name}\ncustom: {{fields: []}}")])
+                    .iter()
+                    .any(|p| p.code == "NAME")
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_keywords_and_duplicate_generated_members() {
+        let problems = diagnose(&[
+            "kind: schema\ntable: item\nfields: [{name: id, type: int}, {name: foo_bar, type: int}, {name: fooBar, type: int}, {name: item, type: int}, {name: class, type: int}]\nprimaryKey: {fields: [id]}\nreferences:\n  - {name: event, fields: [id], target: {table: item, fields: [id]}}\n  - {name: ok, csharpName: return, fields: [id], target: {table: item, fields: [id]}}",
+            "kind: type\nname: Size\nenum: {members: [{name: public, value: 0}]}",
+            "kind: type\nname: Bits\nflags: {members: [{name: None, value: 0}, {name: enum, value: 1}]}",
+            "kind: schema\ntable: other\ncsharpName: struct\nfields: []",
+        ]);
+        for i in [2usize, 3, 4] {
+            assert!(
+                problems.iter().any(|p| p.code == "FIELD"
+                    && p.path == vec!["fields".into(), i.into(), "name".into()]),
+                "{problems:?}"
+            );
+        }
+        for i in 0usize..2 {
+            assert!(problems
+                .iter()
+                .any(|p| p.code == "NAME" && p.path == vec!["references".into(), i.into()]));
+        }
+        assert_eq!(problems.iter().filter(|p| p.code == "ENUM").count(), 2);
+        assert!(problems.iter().any(|p| p.source == "3" && p.code == "NAME"));
+    }
+
+    #[test]
+    fn checks_fk_shape_before_dotnet_even_without_rows() {
+        let target = "kind: schema\ntable: target\nfields: [{name: a, type: int}, {name: b, type: int}]\nprimaryKey: {fields: [a,b]}";
+        for modifier in ["array: true", "nullable: true", "nullable: false"] {
+            let source = format!("kind: schema\ntable: source\nfields: [{{name: id, type: int}}, {{name: a, type: int, {modifier}}}, {{name: b, type: int}}]\nprimaryKey: {{fields: [id]}}\nreferences: [{{name: parent, fields: [a,b], target: {{table: target, fields: [a,b]}}}}]");
+            let problems = diagnose(&[target, &source]);
+            assert_eq!(
+                problems.iter().any(|p| p.code == "REFERENCE"),
+                modifier != "nullable: false",
+                "{problems:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_int32_keys_never_fall_back_or_wrap() {
+        for key in [
+            "abc",
+            "1.5",
+            "-1",
+            "2147483648",
+            "18446744073709551616",
+            "null",
+        ] {
+            let errors = diagnose(&[&format!("kind: type\nname: Stats\ncustom: {{fields: [{{name: hp, type: int, key: {key}}}]}}")]);
+            assert!(errors.iter().any(|p| p.code == "KEY"), "{key}: {errors:?}");
+        }
+        assert!(diagnose(&["kind: type\nname: Stats\ncustom: {fields: [{name: hp, type: int}, {name: label, type: string, key: 2147483647}]}"]).is_empty());
+    }
+
+    #[test]
+    fn missing_pk_does_not_promote_first_nonunique_sk_and_keeps_sk_paths() {
+        let problems = diagnose(&["kind: schema\ntable: item\nfields: [{name: id, type: int}]\nsecondaryKeys: [{fields: [id], nonUnique: true}, null, {fields: []}, {fields: [missing]}]\nrecords: [{id: 1}, {id: 1}]"]);
+        assert!(!problems.iter().any(|p| p.code == "DUPLICATE"));
+        for i in 1usize..=3 {
+            assert!(problems
+                .iter()
+                .any(|p| p.path == vec!["secondaryKeys".into(), i.into()]));
+        }
+    }
 }

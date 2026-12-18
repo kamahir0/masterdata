@@ -109,40 +109,46 @@ pub fn flags_change(current: &[String], names: &[String]) -> Vec<String> {
 }
 
 pub fn in_profile(snapshot: &Snapshot, name: &str) -> Snapshot {
-    let profile = snapshot.config.profiles.get(name);
-    let sources = snapshot
-        .sources
-        .iter()
-        .map(|s| {
-            if crate::master_values::is_master(s) { return s.clone(); }
-            if let Some(records) = s.data.get("records").and_then(|v| v.as_array()) {
-                let filtered: Vec<Data> = records
-                    .iter()
-                    .filter(|r| selected(r, profile))
-                    .cloned()
-                    .collect();
-                let mut next_data = s.data.clone();
-                if let Some(map) = next_data.as_map_mut() {
-                    map.insert("records".to_string(), Data::Array(filtered));
-                }
-                let mut next_source = s.clone();
-                next_source.data = next_data;
-                next_source
-            } else {
-                s.clone()
-            }
-        })
-        .collect();
-    Snapshot {
-        sources,
-        folders: snapshot.folders.clone(),
-        config: snapshot.config.clone(),
-    }
+    profile_with_indices(snapshot, name).0
 }
+
+pub(crate) fn profile_with_indices(
+    snapshot: &Snapshot,
+    name: &str,
+) -> (Snapshot, HashMap<String, Vec<usize>>) {
+    let mut filtered = snapshot.clone();
+    let mut indices = HashMap::new();
+    if let Some(profile) = snapshot.config.profiles.get(name) {
+        for source in &mut filtered.sources {
+            if crate::master_values::is_master(source) {
+                continue;
+            }
+            if let Some(Data::Array(rows)) =
+                source.data.as_map_mut().and_then(|m| m.get_mut("records"))
+            {
+                let mut original = Vec::new();
+                let mut index = 0;
+                rows.retain(|row| {
+                    let keep = selected(row, Some(profile));
+                    if keep {
+                        original.push(index);
+                    }
+                    index += 1;
+                    keep
+                });
+                indices.insert(source.id.clone(), original);
+            }
+        }
+    }
+    (filtered, indices)
+}
+
+type MasterIndex<'a> = HashMap<(String, String), Option<&'a Data>>;
 
 pub struct RecordAllocator<'a> {
     snapshot: &'a Snapshot,
     table: &'a TableInfo,
+    references: MasterIndex<'a>,
     keys: Vec<Vec<String>>,
     indexes: Vec<HashSet<String>>,
     key_names: Vec<String>,
@@ -151,16 +157,67 @@ pub struct RecordAllocator<'a> {
     counters: HashMap<String, usize>,
 }
 
-fn signature(key: &[String], row: &Data) -> String {
+fn key_value<'a>(row: &'a Data, name: &str, references: &MasterIndex<'a>) -> &'a Data {
+    let value = row.get(name).unwrap_or(&Data::Undefined);
+    if let Some(reference) = value.get("$masterValue") {
+        if let (Some(definition), Some(key)) = (
+            reference.get("definition").and_then(Data::as_str),
+            reference.get("key"),
+        ) {
+            if let Some(Some(resolved)) =
+                references.get(&(definition.to_string(), crate::validation::fingerprint(key)))
+            {
+                return resolved;
+            }
+        }
+    }
+    value
+}
+
+fn signature(key: &[String], row: &Data, references: &MasterIndex) -> String {
     let parts: Vec<String> = key
         .iter()
-        .map(|n| row.get(n).map(|v| v.text()).unwrap_or_default())
+        .map(|n| key_value(row, n, references).text())
         .collect();
     serde_json::to_string(&parts).unwrap_or_default()
 }
 
 impl<'a> RecordAllocator<'a> {
     pub fn new(snapshot: &'a Snapshot, table: &'a TableInfo) -> Self {
+        let mut references = HashMap::new();
+        for source in snapshot
+            .sources
+            .iter()
+            .filter(|s| crate::master_values::is_master(s))
+        {
+            let data = &source.data;
+            let Some(definition) = data.get("table").and_then(Data::as_str) else {
+                continue;
+            };
+            let Some(row) = data.get("records").and_then(|r| r.get_index(0)) else {
+                continue;
+            };
+            for field in data
+                .get("fields")
+                .and_then(Data::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if let (Some(key), Some(value)) = (
+                    field.get("valueKey"),
+                    field
+                        .get("name")
+                        .and_then(Data::as_str)
+                        .and_then(|name| row.get(name)),
+                ) {
+                    // Ambiguous references stay unresolved, as in validation.
+                    references
+                        .entry((definition.to_owned(), crate::validation::fingerprint(key)))
+                        .and_modify(|candidate| *candidate = None)
+                        .or_insert(Some(value));
+                }
+            }
+        }
         let rows: Vec<&Data> = table
             .sources
             .iter()
@@ -206,7 +263,7 @@ impl<'a> RecordAllocator<'a> {
 
         let indexes: Vec<HashSet<String>> = keys
             .iter()
-            .map(|k| rows.iter().map(|r| signature(k, r)).collect())
+            .map(|k| rows.iter().map(|r| signature(k, r, &references)).collect())
             .collect();
 
         let mut key_names = Vec::new();
@@ -224,7 +281,7 @@ impl<'a> RecordAllocator<'a> {
             let mut set = HashSet::new();
             let mut max = 0i128;
             for r in &rows {
-                let val = r.get(name).unwrap_or(&Data::Undefined);
+                let val = key_value(r, name, &references);
                 set.insert(val.text());
                 if let Some(n) = val.parse_bigint() {
                     if n > max {
@@ -239,6 +296,7 @@ impl<'a> RecordAllocator<'a> {
         Self {
             snapshot,
             table,
+            references,
             keys,
             indexes,
             key_names,
@@ -248,7 +306,42 @@ impl<'a> RecordAllocator<'a> {
         }
     }
 
+    pub fn seed_primary_keys(&self, record: &mut IndexMap<String, Data>, names: &[String]) {
+        for name in names {
+            let Some(field) = self
+                .table
+                .fields
+                .iter()
+                .find(|f| &f.name == name && !f.array && !f.nullable)
+            else {
+                continue;
+            };
+            let Some((_, limit)) =
+                crate::validation::int_range(&primitive_of(self.snapshot, field))
+            else {
+                continue;
+            };
+            let candidate = self
+                .maxima
+                .get(name)
+                .copied()
+                .unwrap_or(0)
+                .saturating_add(1);
+            if candidate <= limit {
+                record.insert(name.clone(), Data::Int(candidate));
+            }
+        }
+    }
+
     pub fn allocate(&mut self, template: Option<&Data>) -> Result<Data, String> {
+        self.allocate_preserving(template, &HashSet::new())
+    }
+
+    pub fn allocate_preserving(
+        &mut self,
+        template: Option<&Data>,
+        explicit: &HashSet<String>,
+    ) -> Result<Data, String> {
         let mut result = match template {
             Some(t) => t.clone(),
             None => {
@@ -266,15 +359,17 @@ impl<'a> RecordAllocator<'a> {
                 .keys
                 .iter()
                 .enumerate()
-                .find(|(i, key)| self.indexes[*i].contains(&signature(key, &result)))
+                .find(|(i, key)| {
+                    self.indexes[*i].contains(&signature(key, &result, &self.references))
+                })
                 .map(|(i, _)| i);
 
             let Some(conflict_idx) = conflict else {
                 for (i, key) in self.keys.iter().enumerate() {
-                    self.indexes[i].insert(signature(key, &result));
+                    self.indexes[i].insert(signature(key, &result, &self.references));
                 }
                 for name in &self.key_names {
-                    let v = result.get(name).cloned().unwrap_or(Data::Undefined);
+                    let v = key_value(&result, name, &self.references);
                     if let Some(u) = self.used.get_mut(name) {
                         u.insert(v.text());
                     }
@@ -288,11 +383,17 @@ impl<'a> RecordAllocator<'a> {
                 return Ok(result);
             };
 
+            if self.keys[conflict_idx].iter().all(|n| explicit.contains(n)) {
+                return Err(format!(
+                    "指定された主キーまたは一意な副キー（{}）は既に存在します。",
+                    self.keys[conflict_idx].join(", ")
+                ));
+            }
             let components: Vec<&Field> = self.keys[conflict_idx]
                 .iter()
                 .rev()
                 .filter_map(|name| self.table.fields.iter().find(|f| &f.name == name))
-                .filter(|f| !f.array && !f.nullable)
+                .filter(|f| !f.array && !f.nullable && !explicit.contains(&f.name))
                 .collect();
 
             let field = components
@@ -336,7 +437,12 @@ impl<'a> RecordAllocator<'a> {
                     "long" => 9223372036854775807,
                     _ => 18446744073709551615,
                 };
-                let mut candidate = self.maxima.get(&field.name).copied().unwrap_or(0) + 1;
+                let mut candidate = self
+                    .maxima
+                    .get(&field.name)
+                    .copied()
+                    .unwrap_or(0)
+                    .saturating_add(1);
                 if candidate > limit {
                     candidate = 0;
                     while values.contains(&candidate.to_string())

@@ -98,14 +98,17 @@ pub fn decode_data(text: &str) -> Result<Data, String> {
             };
             let path: Vec<PathKey> = raw_path
                 .iter()
-                .filter_map(|p| {
+                .map(|p| {
                     if let Some(s) = p.as_str() {
                         Some(PathKey::Key(s.to_string()))
                     } else {
-                        p.as_u64().map(|i| PathKey::Index(i as usize))
+                        p.as_u64()
+                            .and_then(|i| usize::try_from(i).ok())
+                            .map(PathKey::Index)
                     }
                 })
-                .collect();
+                .collect::<Option<Vec<_>>>()
+                .ok_or("Wireのパスが不正です。")?;
             let val_str = tuple[1].as_str().unwrap_or("");
             let kind = tuple.get(2).and_then(|v| v.as_str());
             let restored = match kind {
@@ -122,44 +125,29 @@ pub fn decode_data(text: &str) -> Result<Data, String> {
                     Err(_) => Data::Str(val_str.to_string()),
                 },
             };
-            if path.is_empty() {
-                data = restored;
-            } else {
-                data = set_in_preserving_undefined(&data, &path, restored);
-            }
+            set_in_preserving_undefined(&mut data, &path, restored)?;
         }
     }
     Ok(data)
 }
 
-fn set_in_preserving_undefined(root: &Data, path: &[PathKey], next: Data) -> Data {
-    if path.is_empty() {
-        return next;
-    }
-    match &path[0] {
-        PathKey::Index(idx) => {
-            let mut arr = match root {
-                Data::Array(a) => a.clone(),
-                _ => Vec::new(),
-            };
-            if *idx >= arr.len() {
-                arr.resize(*idx + 1, Data::Null);
+fn set_in_preserving_undefined(
+    mut root: &mut Data,
+    path: &[PathKey],
+    next: Data,
+) -> Result<(), String> {
+    for part in path {
+        root = match (root, part) {
+            (Data::Array(items), PathKey::Index(i)) => items.get_mut(*i),
+            (Data::Map(map), PathKey::Key(key)) => {
+                Some(map.entry(key.clone()).or_insert(Data::Null))
             }
-            let child = arr.get(*idx).cloned().unwrap_or(Data::Null);
-            arr[*idx] = set_in_preserving_undefined(&child, &path[1..], next);
-            Data::Array(arr)
+            _ => None,
         }
-        PathKey::Key(k) => {
-            let mut map = match root {
-                Data::Map(m) => m.clone(),
-                _ => IndexMap::new(),
-            };
-            let child = map.get(k).cloned().unwrap_or(Data::Null);
-            let updated = set_in_preserving_undefined(&child, &path[1..], next);
-            map.insert(k.clone(), updated);
-            Data::Map(map)
-        }
+        .ok_or("Wireの値の位置が不正です。")?;
     }
+    *root = next;
+    Ok(())
 }
 
 pub fn config_to_data(config: &Config) -> Data {
@@ -236,6 +224,7 @@ pub fn config_from_data(data: &Data) -> Result<Config, String> {
         .to_string();
     let namespaces = data
         .get("namespaces")
+        .filter(|ns| !ns.is_null_or_undefined())
         .map(|ns| serde_json::from_value(ns.to_json_value()))
         .transpose()
         .map_err(|e| format!("namespaces: {e}"))?;
@@ -493,5 +482,34 @@ mod tests {
         let spec_val = Data::Map(specials);
         let spec_dec = decode_data(&encode_data(&spec_val)).unwrap();
         assert_eq!(spec_dec, spec_val);
+    }
+}
+
+#[cfg(test)]
+mod decode_tests {
+    use super::*;
+
+    #[test]
+    fn namespaces_accept_missing_null_and_wire_undefined() {
+        for text in [
+            r#"[{},[]]"#,
+            r#"[{"namespaces":null},[]]"#,
+            r#"[{"namespaces":null},[[["namespaces"],"","undefined"]]]"#,
+        ] {
+            let data = decode_data(text).unwrap();
+            assert!(config_from_data(&data).unwrap().namespaces.is_none());
+        }
+    }
+
+    #[test]
+    fn restores_large_integer_arrays_in_place_without_reallocating() {
+        let mut data = Data::Array(vec![Data::Null; 10000]);
+        let storage = data.as_array().unwrap().as_ptr();
+        for i in 0..10000 {
+            set_in_preserving_undefined(&mut data, &[i.into()], Data::Int(i as i128)).unwrap();
+        }
+        assert_eq!(data.as_array().unwrap().as_ptr(), storage);
+        assert_eq!(decode_data(&encode_data(&data)).unwrap(), data);
+        assert!(decode_data(r#"[[null],[[[999999999],"1"]]]"#).is_err());
     }
 }

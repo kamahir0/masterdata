@@ -25,9 +25,8 @@ mod tests {
     use serde_json::{json, Value};
 
     #[test]
-    fn bundled_host_round_trip_and_errors() {
-        let exe = std::env::var("MASTERDATA_HOST_TEST").unwrap_or_default();
-        let bridge = Bridge::start(Path::new(&exe)).unwrap();
+    fn in_process_round_trip_needs_no_sidecar() {
+        let bridge = Bridge::start(Path::new("missing/masterdata-host")).unwrap();
         assert_eq!(
             bridge.request("initial", "[[],[]]".into()).unwrap(),
             "[null,[]]"
@@ -72,7 +71,7 @@ mod tests {
     }
 
     #[test]
-    fn bundled_host_load_save_conflict_build_and_publish() {
+    fn in_process_load_save_conflict_build_and_publish() {
         fn copy(from: &Path, to: &Path) {
             std::fs::create_dir_all(to).unwrap();
             for entry in std::fs::read_dir(from).unwrap() {
@@ -90,8 +89,7 @@ mod tests {
             &Path::new(env!("CARGO_MANIFEST_DIR")).join("../samples/Adventure"),
             temp.path(),
         );
-        let exe = std::env::var("MASTERDATA_HOST_TEST").unwrap_or_default();
-        let bridge = Bridge::start(Path::new(&exe)).unwrap();
+        let bridge = Bridge::start(Path::new("missing/masterdata-host")).unwrap();
         let result = bridge
             .request(
                 "open",

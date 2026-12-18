@@ -41,9 +41,6 @@
       "../assets/icon.icns",
       "../assets/icon.ico"
     ],
-    "externalBin": [
-      "binaries/masterdata-host"
-    ],
     "resources": {
       "../samples/Adventure/": "sample/",
       "../.build/node-license.txt": "licenses/Node.txt"

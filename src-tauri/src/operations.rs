@@ -3,10 +3,9 @@ use crate::model::{
     PathKey, SavedFile, Snapshot, Source, TableInfo,
 };
 use crate::schema::{
-    default_value, flags_change, in_profile, map_records, map_typed_value, primitive_of,
-    RecordAllocator,
+    default_value, flags_change, map_records, map_typed_value, primitive_of, RecordAllocator,
 };
-use crate::validation::{fingerprint, validate};
+use crate::validation::validate;
 use crate::yaml::{parse_structured_data, serialize};
 use indexmap::IndexMap;
 use regex::Regex;
@@ -51,7 +50,7 @@ impl EditSession {
         let Some(base) = self.saved_sources.get(&source.id) else {
             return true;
         };
-        base.path != source.path || base.data != source.data || base.raw != source.raw
+        base.data != source.data || base.raw != source.raw
     }
 
     pub fn files(&self) -> Vec<SavedFile> {
@@ -93,6 +92,13 @@ impl EditSession {
                 .iter()
                 .any(|p| f.path == *p || f.path.starts_with(&format!("{p}/")))
         });
+        if let Some(ns) = &mut self.snapshot.config.namespaces {
+            ns.folders.retain(|name, _| {
+                !paths
+                    .iter()
+                    .any(|p| name == p || name.starts_with(&format!("{p}/")))
+            });
+        }
         self.snapshot.folders.retain(|f| {
             !paths
                 .iter()
@@ -133,6 +139,17 @@ impl EditSession {
             let next = rename(&f.path);
             if next != f.path {
                 f.path = next;
+            }
+        }
+        if self.snapshot.folders.iter().any(|p| p == old_path) {
+            if let Some(ns) = &mut self.snapshot.config.namespaces {
+                let mut updated = IndexMap::new();
+                for (p, setting) in &ns.folders {
+                    if updated.insert(rename(p), *setting).is_some() {
+                        return Err("移動先の名前空間設定が重複しています。".into());
+                    }
+                }
+                ns.folders = updated;
             }
         }
         self.snapshot.folders = self.snapshot.folders.iter().map(|f| rename(f)).collect();
@@ -712,6 +729,16 @@ pub fn split_csv(input: &str) -> Vec<String> {
         .collect()
 }
 
+fn source_or_folder(snapshot: &Snapshot, input: &str) -> String {
+    let raw = input.trim().trim_end_matches('/');
+    let path = raw.strip_prefix("sources/").unwrap_or(raw);
+    if snapshot.folders.iter().any(|f| f == path) {
+        path.to_string()
+    } else {
+        normalize_source_path(raw)
+    }
+}
+
 pub fn normalize_source_path(input: &str) -> String {
     let trimmed = input.trim();
     let without_prefix = trimmed.strip_prefix("sources/").unwrap_or(trimmed);
@@ -960,49 +987,6 @@ pub fn format_problems(snapshot: &Snapshot, profile: &str) -> Result<Vec<Data>, 
     Ok(out)
 }
 
-fn int_limit(prim: &str) -> Option<i128> {
-    match prim {
-        "int" => Some(2147483647),
-        "uint" => Some(4294967295),
-        "long" => Some(9223372036854775807),
-        "ulong" => Some(18446744073709551615),
-        _ => None,
-    }
-}
-
-fn seed_omitted_primary_keys(
-    snapshot: &Snapshot,
-    table: &TableInfo,
-    rows: &[Data],
-    record: &mut IndexMap<String, Data>,
-    omitted_fields: &[String],
-) {
-    for name in omitted_fields {
-        let Some(field) = table.fields.iter().find(|f| &f.name == name) else {
-            continue;
-        };
-        if field.array || field.nullable {
-            continue;
-        }
-        let prim = primitive_of(snapshot, field);
-        let Some(limit) = int_limit(&prim) else {
-            continue;
-        };
-        let mut max = 0i128;
-        for r in rows {
-            if let Some(n) = r.get(name).and_then(|v| v.parse_bigint()) {
-                if n > max {
-                    max = n;
-                }
-            }
-        }
-        let candidate = max.saturating_add(1);
-        if candidate <= limit {
-            record.insert(name.clone(), Data::Int(candidate));
-        }
-    }
-}
-
 pub fn inspect_project(snapshot: &Snapshot, target: Option<&str>) -> Result<Data, String> {
     let all_tables = tables(snapshot);
     let all_types = type_sources(snapshot);
@@ -1033,23 +1017,12 @@ pub fn inspect_project(snapshot: &Snapshot, target: Option<&str>) -> Result<Data
                     .collect()
             })
             .unwrap_or_default();
-        let rows: Vec<Data> = t
-            .sources
-            .iter()
-            .flat_map(|s| {
-                s.data
-                    .get("records")
-                    .and_then(|r| r.as_array())
-                    .cloned()
-                    .unwrap_or_default()
-            })
-            .collect();
         let mut template = IndexMap::new();
         for f in &t.fields {
             template.insert(f.name.clone(), default_value(snapshot, f, &HashSet::new()));
         }
-        seed_omitted_primary_keys(snapshot, t, &rows, &mut template, &pk_fields);
         let mut allocator = RecordAllocator::new(snapshot, t);
+        allocator.seed_primary_keys(&mut template, &pk_fields);
         let next_primary_key = match allocator.allocate(Some(&Data::Map(template))) {
             Ok(candidate) => {
                 if pk_fields.len() == 1 {
@@ -1509,7 +1482,8 @@ pub fn inspect_project(snapshot: &Snapshot, target: Option<&str>) -> Result<Data
 
 pub fn parse_field_path(raw: &str) -> Result<Vec<PathStep>, String> {
     let mut steps = Vec::new();
-    let re = Regex::new(r"([^.\[\]]+)|\[(\d+|\+)\]").unwrap();
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = PATTERN.get_or_init(|| Regex::new(r"([^.\[\]]+)|\[(\d+|\+)\]").unwrap());
     for cap in re.captures_iter(raw) {
         if let Some(m) = cap.get(1) {
             steps.push(PathStep::Key(m.as_str().to_string()));
@@ -2015,15 +1989,15 @@ fn compare_scalar(actual: Option<&Data>, op: &str, rhs_raw: &str) -> Result<bool
             });
         }
     }
-    if let Data::Float(left_f) = act {
+    if let Some(left_f) = act.as_f64() {
         if let Ok(right_f) = rhs_raw.trim().parse::<f64>() {
             return Ok(match op {
-                "=" | "==" => *left_f == right_f,
-                "!=" => *left_f != right_f,
-                ">" => *left_f > right_f,
-                ">=" => *left_f >= right_f,
-                "<" => *left_f < right_f,
-                "<=" => *left_f <= right_f,
+                "=" | "==" => left_f == right_f,
+                "!=" => left_f != right_f,
+                ">" => left_f > right_f,
+                ">=" => left_f >= right_f,
+                "<" => left_f < right_f,
+                "<=" => left_f <= right_f,
                 _ => false,
             });
         }
@@ -2047,8 +2021,10 @@ pub fn matches_where(row: &Data, expressions: &[String]) -> Result<bool, String>
     if !row.is_object() {
         return Ok(false);
     }
-    let re =
-        Regex::new(r"^([A-Za-z0-9_$.\[\]]+)\s*(!=|>=|<=|~=|==|=|>|<|\s+in\s+)\s*(.*)$").unwrap();
+    static PATTERN: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    let re = PATTERN.get_or_init(|| {
+        Regex::new(r"^([A-Za-z0-9_$.\[\]]+)\s*(!=|>=|<=|~=|==|=|>|<|\s+in\s+)\s*(.*)$").unwrap()
+    });
     for expr in expressions {
         let Some(caps) = re.captures(expr) else {
             return Err(format!(
@@ -2081,19 +2057,17 @@ pub fn query_records(
     table_name: &str,
     options: &QueryOptions,
 ) -> Result<Data, String> {
-    let active_snapshot = if let Some(prof) = &options.profile {
-        if !prof.is_empty() {
-            if !snapshot.config.profiles.contains_key(prof) {
-                return Err(format!("プロファイル「{prof}」が見つかりません。"));
-            }
-            in_profile(snapshot, prof)
-        } else {
-            snapshot.clone()
-        }
-    } else {
-        snapshot.clone()
+    let profile = match options.profile.as_deref().filter(|p| !p.is_empty()) {
+        Some(name) => Some(
+            snapshot
+                .config
+                .profiles
+                .get(name)
+                .ok_or_else(|| format!("プロファイル「{name}」が見つかりません。"))?,
+        ),
+        None => None,
     };
-    let table = find_table(&active_snapshot, table_name)?;
+    let table = find_table(snapshot, table_name)?;
     let pk_fields: Vec<String> = table
         .source
         .data
@@ -2107,12 +2081,7 @@ pub fn query_records(
         })
         .unwrap_or_default();
     let pk_expected = if let Some(pk) = &options.pk {
-        Some(parse_pk_selector(
-            &active_snapshot,
-            &table.fields,
-            &pk_fields,
-            pk,
-        )?)
+        Some(parse_pk_selector(snapshot, &table.fields, &pk_fields, pk)?)
     } else {
         None
     };
@@ -2140,6 +2109,9 @@ pub fn query_records(
             .cloned()
             .unwrap_or_default();
         for (index, record) in records.into_iter().enumerate() {
+            if !crate::model::selected(&record, profile) {
+                continue;
+            }
             if let Some(expected) = &pk_expected {
                 if !matches_pk(&record, &pk_fields, expected) {
                     continue;
@@ -2217,6 +2189,9 @@ fn backfill_defined_fields(
     let Data::Map(map) = value else {
         return value.clone();
     };
+    if map.contains_key("$masterValue") {
+        return value.clone();
+    }
     let mut changed = false;
     let mut next = map.clone();
     for field in fields {
@@ -2277,6 +2252,29 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
     let snapshot = session.snapshot.clone();
     let kind = op.get("op").and_then(|v| v.as_str()).unwrap_or("");
 
+    if matches!(
+        kind,
+        "table.create"
+            | "type.create"
+            | "table.column.add"
+            | "table.column.set"
+            | "type.field.add"
+            | "type.field.set"
+    ) {
+        for field in std::iter::once(op).chain(
+            op.get("fields")
+                .and_then(Data::as_array)
+                .into_iter()
+                .flatten(),
+        ) {
+            if field
+                .get("key")
+                .is_some_and(|k| k.as_i128().and_then(|n| i32::try_from(n).ok()).is_none())
+            {
+                return Err("key はInt32の整数で指定してください。".into());
+            }
+        }
+    }
     match kind {
         "config.set" => {
             let mut next = snapshot.config.clone();
@@ -2753,13 +2751,15 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                 .position(|f| f.name == col_name)
                 .ok_or_else(|| format!("テーブル「{table_name}」に列「{col_name}」がありません。"))?;
             let to_raw = op.get("to").and_then(|v| v.as_i128()).unwrap_or(-1);
-            if to_raw < 0 || (to_raw as usize) >= table.fields.len() {
+            let Some(to) = usize::try_from(to_raw)
+                .ok()
+                .filter(|i| *i < table.fields.len())
+            else {
                 return Err(format!(
                     "移動先インデックスが範囲外です: {}",
                     op.get("to").map(|v| v.text()).unwrap_or_default()
                 ));
-            }
-            let to = to_raw as usize;
+            };
             let mut fields_with_keys: Vec<Data> = table
                 .fields
                 .iter()
@@ -2875,13 +2875,12 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                 .cloned()
                 .unwrap_or_default();
             let idx_raw = op.get("index").and_then(|v| v.as_i128()).unwrap_or(-1);
-            if idx_raw < 0 || (idx_raw as usize) >= current.len() {
+            let Some(idx) = usize::try_from(idx_raw).ok().filter(|i| *i < current.len()) else {
                 return Err(format!(
                     "副キーの番号が範囲外です: {}",
                     op.get("index").map(|v| v.text()).unwrap_or_default()
                 ));
-            }
-            let idx = idx_raw as usize;
+            };
             let next: Vec<Data> = current
                 .into_iter()
                 .enumerate()
@@ -3576,13 +3575,12 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                 .position(|m| m.get("name").and_then(|v| v.as_str()) == Some(member_name.as_str()))
                 .ok_or_else(|| format!("候補「{member_name}」が見つかりません。"))?;
             let to_raw = op.get("to").and_then(|v| v.as_i128()).unwrap_or(-1);
-            if to_raw < 0 || (to_raw as usize) >= members.len() {
+            let Some(to) = usize::try_from(to_raw).ok().filter(|i| *i < members.len()) else {
                 return Err(format!(
                     "移動先インデックスが範囲外です: {}",
                     op.get("to").map(|v| v.text()).unwrap_or_default()
                 ));
-            }
-            let to = to_raw as usize;
+            };
             if tkind == "flags" && (member_name == "None" || to == 0) {
                 return Err("Flagsの予約候補「None」は先頭（0番目）に固定されます。".to_string());
             }
@@ -3828,13 +3826,12 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                 .position(|f| f.name == field_name)
                 .ok_or_else(|| format!("フィールド「{field_name}」が見つかりません。"))?;
             let to_raw = op.get("to").and_then(|v| v.as_i128()).unwrap_or(-1);
-            if to_raw < 0 || (to_raw as usize) >= fields.len() {
+            let Some(to) = usize::try_from(to_raw).ok().filter(|i| *i < fields.len()) else {
                 return Err(format!(
                     "移動先インデックスが範囲外です: {}",
                     op.get("to").map(|v| v.text()).unwrap_or_default()
                 ));
-            }
-            let to = to_raw as usize;
+            };
             let mut fields_with_keys: Vec<Data> = fields
                 .iter()
                 .enumerate()
@@ -3980,23 +3977,41 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
         }
 
         "source.move" => {
-            let from = normalize_source_path(
+            let from = source_or_folder(
+                &snapshot,
                 op.get("from")
                     .or_else(|| op.get("old"))
                     .and_then(|v| v.as_str())
                     .unwrap_or(""),
             );
-            let to = normalize_source_path(
-                op.get("to")
-                    .or_else(|| op.get("new"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or(""),
-            );
-            if !snapshot.sources.iter().any(|s| s.path == from) {
+            let path = op
+                .get("to")
+                .or_else(|| op.get("new"))
+                .and_then(Data::as_str)
+                .unwrap_or("")
+                .trim()
+                .trim_end_matches('/');
+            let folder = snapshot.folders.contains(&from);
+            let to = if folder {
+                path.strip_prefix("sources/").unwrap_or(path).to_string()
+            } else {
+                normalize_source_path(path)
+            };
+            if !folder && !snapshot.sources.iter().any(|s| s.path == from) {
                 return Err(format!("ファイル「sources/{from}」が見つかりません。"));
             }
-            session.snapshot.folders = add_folders_for_path(&session.snapshot.folders, &to);
+            if path.is_empty() || to.starts_with(&format!("{from}/")) {
+                return Err("移動先が不正です。".into());
+            }
+            for src in snapshot
+                .sources
+                .iter()
+                .filter(|s| s.path == from || s.path.starts_with(&format!("{from}/")))
+            {
+                ensure_source_editable(src)?;
+            }
             session.move_path(&from, &to)?;
+            session.snapshot.folders = add_folders_for_path(&session.snapshot.folders, &to);
             let mut out = IndexMap::new();
             out.insert("op".to_string(), Data::Str(kind.to_string()));
             out.insert("from".to_string(), Data::Str(from));
@@ -4005,15 +4020,24 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
         }
 
         "source.delete" => {
-            let target = normalize_source_path(
+            let target = source_or_folder(
+                &snapshot,
                 op.get("path").and_then(|v| v.as_str()).unwrap_or(""),
             );
-            if !snapshot
-                .sources
-                .iter()
-                .any(|s| s.path == target || s.path.starts_with(&format!("{target}/")))
+            if !snapshot.folders.contains(&target)
+                && !snapshot
+                    .sources
+                    .iter()
+                    .any(|s| s.path == target || s.path.starts_with(&format!("{target}/")))
             {
                 return Err(format!("対象「sources/{target}」が見つかりません。"));
+            }
+            for src in snapshot
+                .sources
+                .iter()
+                .filter(|s| s.path == target || s.path.starts_with(&format!("{target}/")))
+            {
+                ensure_source_editable(src)?;
             }
             session.remove_paths(&[target.clone()]);
             let mut out = IndexMap::new();
@@ -4088,32 +4112,6 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                         .collect()
                 })
                 .unwrap_or_default();
-            let existing_rows: Vec<Data> = table
-                .sources
-                .iter()
-                .flat_map(|s| {
-                    s.data
-                        .get("records")
-                        .and_then(|r| r.as_array())
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .collect();
-            let mut existing_pk_set: HashSet<String> = if pk_fields.is_empty() {
-                HashSet::new()
-            } else {
-                existing_rows
-                    .iter()
-                    .map(|r| {
-                        let vals: Vec<Data> = pk_fields
-                            .iter()
-                            .map(|k| r.get(k).cloned().unwrap_or(Data::Undefined))
-                            .collect();
-                        fingerprint(&Data::Array(vals))
-                    })
-                    .collect()
-            };
-
             let mut allocator = RecordAllocator::new(&snapshot, &table);
             let mut added: Vec<Data> = Vec::new();
             let auto_key = op.get("autoKey").and_then(|v| v.as_bool()).unwrap_or(false);
@@ -4138,15 +4136,6 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                     base_map.insert(f.name.clone(), default_value(&snapshot, f, &HashSet::new()));
                 }
                 let mut base_record = Data::Map(base_map);
-
-                let explicit_pk_provided = !pk_fields.is_empty()
-                    && raw_input.is_object()
-                    && pk_fields.iter().all(|k| {
-                        raw_input
-                            .get(k)
-                            .map(|v| !matches!(v, Data::Undefined))
-                            .unwrap_or(false)
-                    });
 
                 if let Data::Map(rmap) = &raw_input {
                     for (raw_key, raw_val) in rmap {
@@ -4173,17 +4162,6 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                     base_record = set_by_path(&base_record, steps, val.clone())?;
                 }
 
-                let mentions_pk = !pk_fields.is_empty()
-                    && pk_fields.iter().all(|k| {
-                        raw_input
-                            .get(k)
-                            .map(|v| !matches!(v, Data::Undefined))
-                            .unwrap_or(false)
-                            || parsed_assignments
-                                .iter()
-                                .any(|(steps, _)| steps.len() == 1 && steps[0] == PathStep::Key(k.clone()))
-                    });
-
                 if let Some(tags_val) = op.get("tags") {
                     let tags = strings_from_data(Some(tags_val));
                     if !tags.is_empty() {
@@ -4194,72 +4172,26 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
                     }
                 }
 
-                let tags_backup = base_record.get("$tags").cloned();
-
-                if (explicit_pk_provided || mentions_pk) && !auto_key {
-                    let vals: Vec<Data> = pk_fields
-                        .iter()
-                        .map(|k| base_record.get(k).cloned().unwrap_or(Data::Undefined))
-                        .collect();
-                    let sig = fingerprint(&Data::Array(vals));
-                    if existing_pk_set.contains(&sig) {
-                        let desc: Vec<String> = pk_fields
-                            .iter()
-                            .map(|k| {
-                                format!(
-                                    "{k}={}",
-                                    base_record.get(k).map(|v| v.text()).unwrap_or_default()
-                                )
-                            })
-                            .collect();
-                        return Err(format!(
-                            "指定された主キー（{}）は既に存在します。",
-                            desc.join(", ")
-                        ));
+                let mut supplied: HashSet<_> = raw_input
+                    .as_map()
+                    .into_iter()
+                    .flat_map(|m| m.keys().cloned())
+                    .collect();
+                for (steps, _) in &parsed_assignments {
+                    if let [PathStep::Key(key)] = steps.as_slice() {
+                        supplied.insert(key.clone());
                     }
-                    existing_pk_set.insert(sig);
-                    let mut allocated = allocator.allocate(Some(&base_record))?;
-                    if let Some(tb) = tags_backup {
-                        allocated = allocated.set_in(&[PathKey::from("$tags")], tb);
-                    }
-                    added.push(allocated);
-                } else {
-                    let omitted_pk: Vec<String> = pk_fields
-                        .iter()
-                        .filter(|k| {
-                            let in_raw = raw_input
-                                .get(k)
-                                .map(|v| !matches!(v, Data::Undefined))
-                                .unwrap_or(false);
-                            let in_assign = parsed_assignments.iter().any(|(steps, _)| {
-                                steps.len() == 1 && steps[0] == PathStep::Key((*k).clone())
-                            });
-                            !in_raw && !in_assign
-                        })
-                        .cloned()
-                        .collect();
-                    let mut all_rows = existing_rows.clone();
-                    all_rows.extend(added.iter().cloned());
-                    if let Data::Map(bmap) = &mut base_record {
-                        seed_omitted_primary_keys(
-                            &snapshot,
-                            &table,
-                            &all_rows,
-                            bmap,
-                            &omitted_pk,
-                        );
-                    }
-                    let mut allocated = allocator.allocate(Some(&base_record))?;
-                    if let Some(tb) = tags_backup {
-                        allocated = allocated.set_in(&[PathKey::from("$tags")], tb);
-                    }
-                    let vals: Vec<Data> = pk_fields
-                        .iter()
-                        .map(|k| allocated.get(k).cloned().unwrap_or(Data::Undefined))
-                        .collect();
-                    existing_pk_set.insert(fingerprint(&Data::Array(vals)));
-                    added.push(allocated);
                 }
+                let omitted = pk_fields
+                    .iter()
+                    .filter(|k| !supplied.contains(*k))
+                    .cloned()
+                    .collect::<Vec<_>>();
+                allocator.seed_primary_keys(base_record.as_map_mut().unwrap(), &omitted);
+                if auto_key {
+                    supplied.clear();
+                }
+                added.push(allocator.allocate_preserving(Some(&base_record), &supplied)?);
             }
 
             let mut current_records = target_source
@@ -4614,65 +4546,35 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
 
                 let mut data = src.data.clone();
                 let mut data_changed = false;
-                if data.get("kind").and_then(|v| v.as_str()) == Some("schema") {
-                    if let Some(fields_arr) = data.get("fields").and_then(|v| v.as_array()).cloned()
-                    {
-                        let mut f_changed = false;
-                        let fixed: Vec<Data> = fields_arr
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, f)| {
-                                if let Data::Map(fmap) = &f {
-                                    if !fmap.contains_key("key") {
-                                        f_changed = true;
-                                        let mut nm = IndexMap::new();
-                                        nm.insert("key".to_string(), Data::Int(i as i128));
-                                        for (k, v) in fmap {
-                                            nm.insert(k.clone(), v.clone());
-                                        }
-                                        return Data::Map(nm);
-                                    }
-                                }
-                                f
-                            })
-                            .collect();
-                        if f_changed {
-                            data = data.set_in(&[PathKey::from("fields")], Data::Array(fixed));
-                            data_changed = true;
-                        }
-                    }
+                let master = crate::master_values::is_master(src);
+                let fields = match data.get("kind").and_then(Data::as_str) {
+                    Some("schema" | "masterValue") => data.as_map_mut(),
+                    Some("type") => data
+                        .as_map_mut()
+                        .and_then(|m| m.get_mut("custom"))
+                        .and_then(Data::as_map_mut),
+                    _ => None,
                 }
-                if data.get("kind").and_then(|v| v.as_str()) == Some("type") {
-                    if let Some(fields_arr) = data
-                        .get("custom")
-                        .and_then(|c| c.get("fields"))
-                        .and_then(|v| v.as_array())
-                        .cloned()
-                    {
-                        let mut f_changed = false;
-                        let fixed: Vec<Data> = fields_arr
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, f)| {
-                                if let Data::Map(fmap) = &f {
-                                    if !fmap.contains_key("key") {
-                                        f_changed = true;
-                                        let mut nm = IndexMap::new();
-                                        nm.insert("key".to_string(), Data::Int(i as i128));
-                                        for (k, v) in fmap {
-                                            nm.insert(k.clone(), v.clone());
-                                        }
-                                        return Data::Map(nm);
-                                    }
-                                }
-                                f
-                            })
-                            .collect();
-                        if f_changed {
-                            data = data.set_in(
-                                &[PathKey::from("custom"), PathKey::from("fields")],
-                                Data::Array(fixed),
-                            );
+                .and_then(|m| m.get_mut("fields"));
+                if let Some(Data::Array(fields)) = fields {
+                    let mut used: HashSet<_> = fields
+                        .iter()
+                        .filter_map(|f| f.get("key")?.as_i128())
+                        .collect();
+                    let mut free = i128::from(master);
+                    for (i, field) in fields.iter_mut().enumerate() {
+                        if let Some(map) = field.as_map_mut().filter(|m| !m.contains_key("key")) {
+                            let preferred = i as i128 + i128::from(master);
+                            while used.contains(&free) {
+                                free += 1;
+                            }
+                            let key = if used.contains(&preferred) {
+                                free
+                            } else {
+                                preferred
+                            };
+                            used.insert(key);
+                            map.shift_insert(0, "key".to_string(), Data::Int(key));
                             data_changed = true;
                         }
                     }

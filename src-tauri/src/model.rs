@@ -559,7 +559,16 @@ pub fn fields_of(source: &Source) -> Vec<Field> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("")
                 .to_string();
-            let key = f.get("key").and_then(|v| v.as_i128()).map(|k| k as i64);
+            // Only an absent key may use the legacy positional default.
+            let key = f
+                .get("key")
+                .filter(|v| !matches!(v, Data::Undefined))
+                .map(|v| {
+                    v.as_i128()
+                        .and_then(|k| i32::try_from(k).ok())
+                        .map(i64::from)
+                        .unwrap_or(-1)
+                });
             let array = f.get("array").and_then(|v| v.as_bool()).unwrap_or(false);
             let nullable = f.get("nullable").and_then(|v| v.as_bool()).unwrap_or(false);
             Field {

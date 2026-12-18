@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { parseSource, serialize } from "../src/core/yaml";
 import { runCli } from "../cli/index";
 import { projectFileName } from "../desktop/config";
 
@@ -852,4 +853,430 @@ records:
   assert.equal((await cli("validate")).exitCode, 1);
   await fs.writeFile(definition, source);
   assert.equal((await cli("validate")).exitCode, 0);
+});
+
+async function cliFixture(t: { after(fn: () => Promise<void>): void }) {
+  const root = await tempDir(t);
+  const cli = (...args: string[]) => runCli([...args, "--json"], { cwd: root });
+  const ok = async (...args: string[]) => {
+    const result = await cli(...args);
+    assert.equal(result.exitCode, 0, result.stdout || result.stderr);
+    return JSON.parse(result.stdout);
+  };
+  const file = (name: string) => path.join(root, "sources", name);
+  await ok("init");
+  return { root, cli, ok, file };
+}
+
+test("GUI → CLI fix → GUI preserves multiline YAML, comments, unicode and integer-looking strings", async (t) => {
+  const { ok, file } = await cliFixture(t);
+  const values = [
+    "Hero's Sword",
+    "Don't panic",
+    'a"b',
+    "0x10",
+    "0X10",
+    "0o10",
+    "0b10",
+    "全角　#タグ",
+    "　先頭空白",
+    "末尾　",
+    "a\nb",
+    "\n",
+    " a\nb\n",
+    "a\n\nb\n\n",
+    "a\n# tag\n  ['",
+    "a\r\nb",
+    "😀",
+  ];
+  const source = parseSource(
+    "words.yaml",
+    "kind: schema\ntable: words\nfields: [{name: id, type: int}, {name: text, type: string}]\nprimaryKey: {fields: [id]}\nrecords: []\n",
+  );
+  source.data.records = values.map((text, i) => ({ id: BigInt(i + 1), text }));
+  const guiText = serialize(source);
+  assert.match(guiText, /text: \|/);
+  await fs.writeFile(file(source.path), guiText);
+  await ok("validate");
+  await ok("fix");
+  const written = await fs.readFile(file(source.path), "utf8");
+  assert.deepEqual(
+    parseSource(source.path, written).data.records,
+    source.data.records,
+  );
+  await ok("validate");
+  const list = await ok("record", "list", "words");
+  assert.deepEqual(
+    list.records.map((r: any) => r.record.text),
+    values,
+  );
+  const edited = parseSource(
+    source.path,
+    "kind: schema\ntable: words\nfields: [{name: id, type: int}, {name: text, type: string}]\nprimaryKey: {fields: [id]}\nrecords:\n  - id: 1\n    text: old # note\n  - id: 2\n    text: 'old'\n  - id: 3\n    text: >-\n      old\n",
+  );
+  const lines = ["first\n'second", "one\n\ntwo\n", "one\ntwo\n\nend"];
+  edited.data.records.forEach((row: any, i: number) => {
+    row.text = lines[i];
+  });
+  await fs.writeFile(file(source.path), serialize(edited));
+  const after = await ok("record", "list", "words");
+  assert.deepEqual(
+    after.records.map((r: any) => r.record.text),
+    lines,
+  );
+});
+
+test("CLI-001 rejects unknown, misplaced and missing-value flags without starting writes", async (t) => {
+  const { root, cli, ok, file } = await cliFixture(t);
+  for (const args of [
+    ["build", "--profil", "production"],
+    ["validate", "--build"],
+    ["publish", "--profile"],
+    ["fix", "--tabl=foo"],
+    ["record", "delete", "x", "--all", "--wher", "id=1"],
+    ["inspect", "-x"],
+    ["tx", "--ops", "[]", "--typo"],
+  ]) {
+    const result = await cli(...args);
+    assert.equal(result.exitCode, 1);
+    assert.match(JSON.parse(result.stdout).error, /オプション|値を指定/);
+  }
+  assert.deepEqual(await fs.readdir(file("")), []);
+  assert(
+    !(await fs.stat(path.join(root, ".masterdata/builds")).catch(() => null)),
+  );
+  await ok(
+    "table",
+    "create",
+    "--name",
+    "shop",
+    "--fields",
+    "id:int",
+    "--pk",
+    "id",
+  );
+  await ok(
+    "table",
+    "column",
+    "add",
+    "shop",
+    "memo",
+    "string",
+    "--no-array",
+    "--nullable",
+    "false",
+    "--key",
+    "2",
+  );
+  await ok("record", "add", "shop", "--record", '{"id":1,"memo":"x"}');
+  await ok("record", "set", "shop", "--pk=1", "--data", '{"memo":"y"}');
+  await ok(
+    "record",
+    "list",
+    "--table",
+    "shop",
+    "--limit",
+    "1",
+    "--offset",
+    "0",
+    "--where",
+    "id=1",
+  );
+});
+
+test("CLI fix reserves existing field numbers and never expands a Custom master reference", async (t) => {
+  const { ok, file } = await cliFixture(t);
+  await fs.writeFile(
+    file("pos.yaml"),
+    "kind: type\nname: Pos\ncustom:\n  fields: [{name: x, type: int}, {key: 0, name: y, type: int}]\n",
+  );
+  await fs.writeFile(
+    file("item.yaml"),
+    `kind: schema
+table: item
+fields: [{name: id, type: int}, {key: 0, name: pos, type: Pos}, {name: price, type: int}, {key: 2, name: code, type: string}]
+primaryKey: {fields: [id]}
+records:
+  - id: 1 # 初級
+    pos: {$masterValue: {definition: Settings, key: 1}}
+    price: 2
+  - id: 2 # 上級
+    pos: {x: 1}
+    price: 100
+`,
+  );
+  await ok("fix");
+  const item = parseSource(
+    "item",
+    await fs.readFile(file("item.yaml"), "utf8"),
+  ).data;
+  assert.deepEqual(
+    item.fields.map((f: any) => f.key),
+    [1n, 0n, 3n, 2n],
+  );
+  const pos = parseSource(
+    "pos",
+    await fs.readFile(file("pos.yaml"), "utf8"),
+  ).data;
+  assert.deepEqual(
+    pos.custom.fields.map((f: any) => f.key),
+    [1n, 0n],
+  );
+  assert.deepEqual(item.records[0].pos, {
+    $masterValue: { definition: "Settings", key: 1n },
+  });
+  assert.deepEqual(item.records[1].pos, { x: 1n, y: 0n });
+  const result = await ok("record", "list", "item", "--where", "price>99.5");
+  assert.deepEqual(
+    result.records.map((r: any) => r.record.id),
+    [2],
+  );
+  await ok("record", "delete", "item", "--pk", "1");
+  const saved = await fs.readFile(file("item.yaml"), "utf8");
+  assert.match(saved, /id: 2 # 上級/);
+  assert.doesNotMatch(saved, /初級/);
+});
+
+test("validate --profile reports original split source index and PK, including master reference failures", async (t) => {
+  const { cli, ok, file } = await cliFixture(t);
+  await ok(
+    "table",
+    "create",
+    "items",
+    "--fields",
+    "id:int,price:int",
+    "--pk",
+    "id",
+  );
+  await fs.writeFile(
+    file("rows.yaml"),
+    `kind: data
+table: items
+records:
+  - {id: 10, price: 1, $tags: [debug]}
+  - {id: 20, price: invalid}
+  - {id: 30, price: {$masterValue: {definition: Missing, key: 1}}}
+`,
+  );
+  const list = await ok("record", "list", "items", "--profile", "production");
+  assert.deepEqual(
+    list.records.map((r: any) => r.index),
+    [1, 2],
+  );
+  const result = await cli("validate", "--profile", "production");
+  assert.equal(result.exitCode, 1);
+  const { problems } = JSON.parse(result.stdout);
+  for (const [index, pk] of [
+    [1, 20],
+    [2, 30],
+  ]) {
+    const problem = problems.find((p: any) => p.recordPk === pk);
+    assert.equal(problem.file, "sources/rows.yaml");
+    assert.deepEqual(problem.path, ["records", index, "price"]);
+  }
+});
+
+test("allocator indexes resolved master primary and unique secondary keys without rewriting references", async (t) => {
+  const { cli, ok, file } = await cliFixture(t);
+  await fs.writeFile(
+    file("settings.yaml"),
+    `kind: masterValue
+table: Settings
+keyMode: number
+fields: [{key: 1, valueKey: 101, name: firstId, type: int}, {key: 2, valueKey: 102, name: firstCode, type: int}]
+records: [{firstId: 1, firstCode: 0}]
+`,
+  );
+  await fs.writeFile(
+    file("item.yaml"),
+    `kind: schema
+table: item
+fields: [{key: 0, name: id, type: int}, {key: 1, name: code, type: int}]
+primaryKey: {fields: [id]}
+secondaryKeys: [{fields: [code]}]
+records:
+  - id: {$masterValue: {definition: Settings, key: 101}}
+    code: {$masterValue: {definition: Settings, key: 102}}
+`,
+  );
+  await ok("record", "add", "item", "--strict");
+  const rows = parseSource("item", await fs.readFile(file("item.yaml"), "utf8"))
+    .data.records;
+  assert.deepEqual(rows[1], { id: 2n, code: 1n });
+  assert.equal(rows[0].id.$masterValue.key, 101n);
+  assert.equal(rows[0].code.$masterValue.key, 102n);
+  for (const arg of ["id=1", "code=0"]) {
+    const result = await cli("record", "add", "item", arg);
+    assert.equal(result.exitCode, 1, result.stdout);
+    assert.match(result.stdout, /既に存在/);
+  }
+});
+
+test("CLI refuses i128 indices that wrap to zero for column, field, member and SK operations", async (t) => {
+  const { cli, ok } = await cliFixture(t);
+  await ok(
+    "table",
+    "create",
+    "item",
+    "--fields",
+    "id:int,code:int",
+    "--pk",
+    "id",
+  );
+  await ok("table", "key", "add-sk", "item", "code");
+  await ok("type", "create", "custom", "Pos", "--fields", "x:int,y:int");
+  await ok("type", "create", "enum", "Size", "--members", "Small,Large");
+  const huge = "18446744073709551616";
+  for (const args of [
+    ["table", "column", "move", "item", "code", "--to", huge],
+    ["table", "key", "remove-sk", "item", huge],
+    ["type", "member", "move", "Size", "Large", "--to", huge],
+    ["type", "field", "move", "Pos", "y", "--to", huge],
+  ]) {
+    const result = await cli(...args);
+    assert.equal(result.exitCode, 1, result.stdout);
+    assert.match(result.stdout, /範囲外/);
+  }
+});
+
+test("source move/delete follows folder namespace overrides, case-only spellings and opaque .view companions", async (t) => {
+  const { root, ok, cli, file } = await cliFixture(t);
+  await fs.appendFile(
+    path.join(root, "masterdata.toml"),
+    '\n[namespaces.folders]\n"Book" = true\n"Book/Sub" = false\n',
+  );
+  await fs.mkdir(file("Book/Sub"), { recursive: true });
+  const original =
+    "kind: schema\ntable: item\nfields: [{name: id, type: int}]\nprimaryKey: {fields: [id]}\n";
+  const view = "# comment\r\nbad: [\r\n";
+  await fs.writeFile(file("Book/Sub/Item.yaml"), original);
+  await fs.writeFile(file("Book/Sub/Item.yaml.view"), view);
+  await ok("source", "move", "Book/Sub/Item", "Book/Sub/item");
+  assert.deepEqual((await fs.readdir(file("Book/Sub"))).sort(), [
+    "item.yaml",
+    "item.yaml.view",
+  ]);
+  await fs.writeFile(file("Book/orphan.yaml.view"), "retain");
+  assert.equal(
+    (await cli("source", "move", "Book/Sub/item", "Book/orphan")).exitCode,
+    1,
+  );
+  assert.equal(
+    await fs.readFile(file("Book/orphan.yaml.view"), "utf8"),
+    "retain",
+  );
+  await fs.unlink(file("Book/orphan.yaml.view"));
+  await ok("source", "move", "sources/Book", "Shelf");
+  assert.equal(
+    await fs.readFile(file("Shelf/Sub/item.yaml"), "utf8"),
+    original,
+  );
+  assert.equal(
+    await fs.readFile(file("Shelf/Sub/item.yaml.view"), "utf8"),
+    view,
+  );
+  assert.deepEqual((await ok("config", "show")).config.namespaces.folders, {
+    Shelf: true,
+    "Shelf/Sub": false,
+  });
+  await ok("source", "delete", "Shelf");
+  assert.deepEqual(await fs.readdir(file("")), []);
+  assert.deepEqual((await ok("config", "show")).config.namespaces.folders, {});
+});
+
+test(
+  "CLI-006 only publishes a matching profile and reports actual build identity and outputs",
+  { timeout: 180000 },
+  async (t) => {
+    const root = await tempDir(t);
+    await fs.cp(path.resolve("samples/Adventure"), root, { recursive: true });
+    const cli = (...args: string[]) =>
+      runCli([...args, "--json"], { cwd: root });
+    const built = await cli("build", "--profile", "development");
+    assert.equal(built.exitCode, 0, built.stdout);
+    const { result } = JSON.parse(built.stdout);
+    const options = await fs.readFile(
+      path.join(result.directory, "Generated/MasterMemory.Options.g.cs"),
+      "utf8",
+    );
+    assert.match(
+      options,
+      /\[assembly: MasterMemoryGeneratorOptions\(Namespace = "Masterdata.Generated"\)\]/,
+    );
+    for (const profile of ["production", "unknown"]) {
+      const rejected = await cli(
+        "publish",
+        "--profile",
+        profile,
+        "--csharp",
+        "must-not-create",
+        "--binary",
+        "must-not-create/data.bytes",
+      );
+      assert.equal(rejected.exitCode, 1);
+      assert.match(rejected.stdout, /プロファイル/);
+      assert(
+        !(await fs.stat(path.join(root, "must-not-create")).catch(() => null)),
+      );
+    }
+    for (const target of [
+      "SOURCES/output",
+      ".MASTERDATA/sub",
+      "MasterData.toml",
+    ]) {
+      const denied = await cli("publish", "--csharp", target);
+      assert.equal(denied.exitCode, 1);
+      assert.match(denied.stdout, /編集元/);
+    }
+    const published = await cli("publish", "--profile", "development");
+    assert.equal(published.exitCode, 0, published.stdout);
+    const output = JSON.parse(published.stdout);
+    assert.equal(output.profile, "development");
+    assert.equal(output.buildId, path.basename(result.directory));
+    assert.equal(output.outputCount, result.files.length);
+    const text = await runCli(["publish"], { cwd: root });
+    assert.match(text.stdout, /profile=development/);
+    assert(text.stdout.includes(output.buildId));
+    assert(text.stdout.includes(`outputCount=${result.files.length}`));
+    const rebuilt = await cli("publish", "--build", "--profile", "production");
+    assert.equal(rebuilt.exitCode, 0, rebuilt.stdout);
+    assert.equal(JSON.parse(rebuilt.stdout).profile, "production");
+    assert.notEqual(JSON.parse(rebuilt.stdout).buildId, output.buildId);
+  },
+);
+
+test("Rust Build diagnoses an empty project and emits a null-safe string ValueObject", async (t) => {
+  const { cli, ok, file } = await cliFixture(t);
+  const empty = await cli("build");
+  assert.equal(empty.exitCode, 1);
+  assert.match(empty.stdout, /テーブル/);
+  await fs.writeFile(
+    file("code.yaml"),
+    "kind: type\nname: ItemCode\nvalueObject: {underlying: string}\n",
+  );
+  await ok(
+    "table",
+    "create",
+    "item",
+    "--fields",
+    "id:int,code:ItemCode",
+    "--pk",
+    "id",
+  );
+  const { result } = await ok("build");
+  assert.match(
+    await fs.readFile(
+      path.join(result.directory, "Generated/ItemCode.g.cs"),
+      "utf8",
+    ),
+    /ToString\(\) => Value \?\? ""/,
+  );
+  await fs.writeFile(
+    file("other.yaml"),
+    "kind: type\nname: ITEM\ncustom: {fields: []}\n",
+  );
+  const collision = await cli("build");
+  assert.equal(collision.exitCode, 1);
+  assert.match(collision.stdout, /item\.yaml/);
+  assert.match(collision.stdout, /other\.yaml/);
 });

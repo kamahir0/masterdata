@@ -774,3 +774,37 @@ test("folder rename and delete track namespace folder settings with Undo, while 
     await fs.rm(root, { recursive: true });
   }
 });
+
+test("YAML sequence comments and quotes follow identity through deletion and reorder", () => {
+  const source = parseSource(
+    "rows.yaml",
+    "records:\n  - id: 1 # 初級\n    text: 'one'\n  - id: 2 # 上級\n    text: \"two\"\n",
+  );
+  source.data.records.reverse();
+  source.data.records[0].text = "edited";
+  const reordered = serialize(source);
+  assert.match(
+    reordered,
+    /id: 2 # 上級\n    text: "edited"[\s\S]*id: 1 # 初級/,
+  );
+  source.data.records.pop();
+  assert.match(serialize(source), /id: 2 # 上級/);
+  assert.doesNotMatch(serialize(source), /初級/);
+  const values = parseSource("tags.yaml", "- one # first\n- two # second\n");
+  values.data.shift();
+  assert.equal(serialize(values), "- two # second\n");
+});
+
+test("YAML patches BigInt keys in place and treats prototype names as own fields only", () => {
+  const source = parseSource(
+    "keys.yaml",
+    "1: old # first\ntoString: removed\nconstructor: removed\nvalueOf: removed\n__proto__: retained\n",
+  );
+  source.data = { "1": "new", ["__proto__"]: "retained" };
+  const result = serialize(source);
+  assert.equal(result, "1: new # first\n__proto__: retained\n");
+  const roundTrip = parseSource("keys.yaml", result);
+  assert.equal(roundTrip.syntaxError, undefined);
+  assert.deepEqual(roundTrip.data, source.data);
+  assert.equal(Object.getPrototypeOf(roundTrip.data), Object.prototype);
+});

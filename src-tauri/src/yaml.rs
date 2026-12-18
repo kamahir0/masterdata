@@ -175,6 +175,60 @@ fn attach_trailing_inline_comment(node: &mut AstNode, comment: String) {
     }
 }
 
+// Reserve unique matches before falling back to in-place edits. A deletion
+// must never lend the removed row's comment to a surviving row.
+fn sequence_matches(old: &[Data], next: &[Data]) -> Vec<Option<usize>> {
+    let mut result = vec![None; next.len()];
+    let mut used = vec![false; old.len()];
+    for key in [Some("id"), None, Some("name")] {
+        let identity = |value: &Data| {
+            let v = match key {
+                Some(k) => value
+                    .get(k)
+                    .filter(|v| matches!(v, Data::Int(_) | Data::Str(_)))?,
+                None => value,
+            };
+            Some(crate::validation::fingerprint(v))
+        };
+        let mut indices = std::collections::HashMap::new();
+        for (i, value) in old.iter().enumerate() {
+            if let Some(k) = identity(value) {
+                indices
+                    .entry(k)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(i));
+            }
+        }
+        let mut seen = std::collections::HashMap::new();
+        for (j, value) in next.iter().enumerate() {
+            if let Some(k) = identity(value) {
+                seen.entry(k)
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(j));
+            }
+        }
+        for (k, j) in seen {
+            if let (Some(&Some(i)), Some(j)) = (indices.get(&k), j) {
+                if !used[i] && result[j].is_none() {
+                    result[j] = Some(i);
+                    used[i] = true;
+                }
+            }
+        }
+        if result.iter().all(Option::is_some) {
+            break;
+        }
+    }
+    if old.len() == next.len() {
+        for (i, matched) in result.iter_mut().enumerate() {
+            if matched.is_none() && !used[i] {
+                *matched = Some(i);
+            }
+        }
+    }
+    result
+}
+
 fn sync_node(mut node: AstNode, next: &Data) -> AstNode {
     match (&mut node.kind, next) {
         (AstKind::Map(entries), Data::Map(next_map)) => {
@@ -212,15 +266,17 @@ fn sync_node(mut node: AstNode, next: &Data) -> AstNode {
             node
         }
         (AstKind::Seq(items), Data::Array(next_arr)) => {
-            let old_items: Vec<AstNode> = items.drain(..).collect();
-            let mut updated = Vec::with_capacity(next_arr.len());
-            for (i, val) in next_arr.iter().enumerate() {
-                if let Some(prev) = old_items.get(i) {
-                    updated.push(sync_node(prev.clone(), val));
-                } else {
-                    updated.push(AstNode::from_data(val));
-                }
-            }
+            let previous = items.iter().map(AstNode::to_data).collect::<Vec<_>>();
+            let matches = sequence_matches(&previous, next_arr);
+            let mut old = items.drain(..).map(Some).collect::<Vec<_>>();
+            let updated = next_arr
+                .iter()
+                .zip(matches)
+                .map(|(val, index)| match index.and_then(|i| old[i].take()) {
+                    Some(prev) => sync_node(prev, val),
+                    None => AstNode::from_data(val),
+                })
+                .collect();
             node.kind = AstKind::Seq(updated);
             node
         }
@@ -254,13 +310,34 @@ fn needs_quoting(s: &str) -> bool {
     if s.is_empty() {
         return true;
     }
-    if s.starts_with(' ') || s.ends_with(' ') || s.contains(['\n', '\r', '\t']) {
+    if s.starts_with(' ')
+        || s.ends_with(' ')
+        || s.chars()
+            .any(|c| (c != ' ' && c.is_whitespace()) || c.is_control() || matches!(c, '"' | '\''))
+    {
         return true;
     }
     let lower = s.to_ascii_lowercase();
+    if ["0x", "0o", "0b"]
+        .iter()
+        .any(|prefix| lower.starts_with(prefix))
+    {
+        return true;
+    }
     if matches!(
         lower.as_str(),
-        "null" | "~" | "true" | "false" | "yes" | "no" | "on" | "off" | ".inf" | "-.inf" | ".nan"
+        "null"
+            | "~"
+            | "true"
+            | "false"
+            | "yes"
+            | "no"
+            | "on"
+            | "off"
+            | ".inf"
+            | "+.inf"
+            | "-.inf"
+            | ".nan"
     ) {
         return true;
     }
@@ -328,6 +405,7 @@ fn format_scalar(value: &Data, style: QuoteStyle, raw: Option<&str>) -> String {
         Data::Bool(b) => b.to_string(),
         Data::Int(n) => n.to_string(),
         Data::Float(f) => format_float(*f),
+        Data::Str(s) if s.chars().any(char::is_control) => serde_json::to_string(s).unwrap(),
         Data::Str(s) => match style {
             QuoteStyle::Double => serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\"")),
             QuoteStyle::Single => format!("'{}'", s.replace('\'', "''")),
@@ -542,62 +620,117 @@ struct LineInfo {
     comment: Option<String>,
 }
 
-fn split_line_comment(raw: &str) -> Result<(String, Option<String>), String> {
-    let chars: Vec<char> = raw.chars().collect();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_single {
-            if c == '\'' {
-                if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                    i += 2;
-                    continue;
+// YAML separation uses ASCII space/tab. Quotes and flow collections only
+// start at a token boundary, never inside a plain scalar.
+fn separation(c: char) -> bool {
+    matches!(c, ' ' | '\t' | '\n' | '\r')
+}
+
+#[derive(Default)]
+struct LineScanner {
+    quote: Option<char>,
+    depth: usize,
+    plain: bool,
+}
+
+impl LineScanner {
+    fn scan<'a>(&mut self, line: &'a str) -> (&'a str, Option<String>) {
+        let mut chars = line.char_indices().peekable();
+        let mut separated = true;
+        while let Some((i, c)) = chars.next() {
+            if let Some(q) = self.quote {
+                if q == '"' && c == '\\' || q == '\'' && c == q && line[i + 1..].starts_with(q) {
+                    chars.next();
+                } else if c == q {
+                    self.quote = None;
                 }
-                in_single = false;
+            } else if c == '#' && separated {
+                return (
+                    line[..i].trim_end_matches(separation),
+                    Some(line[i..].to_string()),
+                );
+            } else if (c == ':' && (self.depth > 0 || line[i + 1..].starts_with(separation)))
+                || (c == '-' && !self.plain && line[i + 1..].starts_with(separation))
+                || (c == ',' && self.depth > 0)
+            {
+                self.plain = false;
+            } else if matches!(c, ']' | '}') && self.depth > 0 {
+                self.depth -= 1;
+                self.plain = false;
+            } else if !self.plain && !separation(c) {
+                match c {
+                    '"' | '\'' => self.quote = Some(c),
+                    '[' | '{' => self.depth += 1,
+                    _ => self.plain = true,
+                }
             }
-            i += 1;
-            continue;
+            separated = separation(c);
         }
-        if in_double {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == '"' {
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '\'' {
-            in_single = true;
-            i += 1;
-            continue;
-        }
-        if c == '"' {
-            in_double = true;
-            i += 1;
-            continue;
-        }
-        if c == '#' && (i == 0 || chars[i - 1].is_whitespace()) {
-            let before: String = chars[..i].iter().collect();
-            let comment: String = chars[i..].iter().collect();
-            return Ok((before.trim_end().to_string(), Some(comment)));
-        }
-        i += 1;
+        (line.trim_end_matches(separation), None)
     }
-    if in_single || in_double {
-        return Err("引用符が閉じられていません。".to_string());
+}
+
+// Consume raw lines before comment/quote scanning. A block's #, indentation
+// beyond the content column, and trailing spaces are part of its value.
+fn block_scalar(
+    lines: &[&str],
+    idx: &mut usize,
+    parent: usize,
+    header: &str,
+) -> Result<String, String> {
+    let mut width = None;
+    let mut chomp = None;
+    for c in header.chars().skip(1) {
+        match c {
+            '1'..='9' if width.is_none() => width = Some(parent + c.to_digit(10).unwrap() as usize),
+            '+' | '-' if chomp.is_none() => chomp = Some(c),
+            _ => return Err("ブロックスカラーの指定が不正です。".into()),
+        }
     }
-    Ok((raw.trim_end().to_string(), None))
+    let mut result = String::new();
+    let mut breaks = 0;
+    let mut previous_indented = false;
+    while *idx + 1 < lines.len() {
+        let line = lines[*idx + 1];
+        let spaces = line.len() - line.trim_start_matches(' ').len();
+        if spaces < line.len() && spaces < width.unwrap_or(parent + 1) {
+            break;
+        }
+        if spaces < line.len() {
+            width.get_or_insert(spaces);
+        }
+        *idx += 1;
+        let text = line.get(width.unwrap_or(spaces)..).unwrap_or("");
+        if !text.is_empty() {
+            let indented = text.starts_with([' ', '\t']);
+            if header.starts_with('>') && !result.is_empty() && !indented && !previous_indented {
+                if breaks == 1 {
+                    result.push(' ');
+                }
+                breaks -= 1;
+            }
+            result.extend(std::iter::repeat_n('\n', breaks));
+            result.push_str(text);
+            previous_indented = indented;
+            breaks = 0;
+        }
+        if *idx + 1 < lines.len() || !line.is_empty() {
+            breaks += 1;
+        }
+    }
+    match chomp {
+        Some('+') => result.extend(std::iter::repeat_n('\n', breaks)),
+        Some('-') => {}
+        _ if !result.is_empty() && breaks > 0 => result.push('\n'),
+        _ => {}
+    }
+    Ok(result)
 }
 
 fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
     let normalized = input.replace("\r\n", "\n");
     // Fast check if entire document is a flow collection/scalar (e.g. JSON or multiline flow)
-    let trimmed = normalized.trim();
+    let trimmed = normalized.trim_matches(separation);
     if trimmed.is_empty() {
         return Ok(YamlDocument {
             leading_comments: Vec::new(),
@@ -633,7 +766,7 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
         }
         let indent = raw_line.chars().take_while(|c| *c == ' ').count();
         let rest = &raw_line[indent..];
-        if rest.trim().is_empty() {
+        if rest.trim_matches(separation).is_empty() {
             idx += 1;
             continue;
         }
@@ -662,23 +795,81 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
             });
         }
 
-        // Check if this line starts an unclosed flow collection `[` or `{` across multiple lines
-        let mut combined = rest.to_string();
-        let mut flow_balance = flow_bracket_balance(&combined)?;
-        while flow_balance > 0 {
+        let mut scanner = LineScanner::default();
+        let (first, mut comment) = scanner.scan(rest);
+        let mut content = first.to_string();
+        while scanner.depth > 0 || scanner.quote.is_some() {
+            let quoted = scanner.quote.is_some();
             idx += 1;
-            if idx >= raw_lines.len() {
-                return Err("コレクションの括弧が閉じられていません。".to_string());
+            let line = raw_lines.get(idx).ok_or_else(|| {
+                if quoted {
+                    "引用符が閉じられていません。"
+                } else {
+                    "コレクションの括弧が閉じられていません。"
+                }
+            })?;
+            let (part, next_comment) = scanner.scan(line.trim_start_matches(separation));
+            content.push(if quoted { '\n' } else { ' ' });
+            content.push_str(part);
+            comment = next_comment;
+        }
+        let item = content.strip_prefix("- ").unwrap_or(&content);
+        let pair = split_key_value(item)?;
+        let header = pair.as_ref().map(|(_, _, v)| v.as_str()).unwrap_or(item);
+        let parent = if pair.is_some() {
+            indent + content.len() - item.len()
+        } else {
+            indent
+        };
+        if header.starts_with(['|', '>']) {
+            let text = block_scalar(&raw_lines, &mut idx, parent, header)?;
+            content.truncate(content.len() - header.len());
+            content.push_str(&serde_json::to_string(&text).unwrap());
+        } else if !header.is_empty()
+            && header != "-"
+            && !header.starts_with(['"', '\'', '{', '[', '&', '*'])
+        {
+            // yaml@2 may keep a PLAIN scalar when editing it into multiple
+            // lines. One physical break folds to a space, blank lines to LF.
+            let mut end = idx;
+            let mut value = String::new();
+            while comment.is_none() {
+                end += 1;
+                let Some(line) = raw_lines.get(end) else {
+                    break;
+                };
+                let part = line.trim_start_matches(' ');
+                if part.is_empty() {
+                    continue;
+                }
+                if line.len() - part.len() <= parent || part.starts_with('#') {
+                    break;
+                }
+                let mut continuation = LineScanner {
+                    plain: true,
+                    ..Default::default()
+                };
+                let (part, trailing) = continuation.scan(part);
+                if part.contains(": ") || part.ends_with(':') || part.contains(":\t") {
+                    return Err("複数行の値にマップのキーは指定できません。".into());
+                }
+                if value.is_empty() {
+                    value.push_str(header);
+                }
+                if end == idx + 1 {
+                    value.push(' ');
+                } else {
+                    value.extend(std::iter::repeat_n('\n', end - idx - 1));
+                }
+                value.push_str(part);
+                comment = trailing;
+                idx = end;
             }
-            let next_raw = raw_lines[idx].trim();
-            if !next_raw.starts_with('#') {
-                combined.push(' ');
-                combined.push_str(next_raw);
-                flow_balance = flow_bracket_balance(&combined)?;
+            if !value.is_empty() {
+                content.truncate(content.len() - header.len());
+                content.push_str(&serde_json::to_string(&value).unwrap());
             }
         }
-
-        let (content, comment) = split_line_comment(&combined)?;
         parsed_lines.push(LineInfo {
             indent,
             content,
@@ -725,58 +916,6 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
     })
 }
 
-fn flow_bracket_balance(s: &str) -> Result<i32, String> {
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    let mut in_single = false;
-    let mut in_double = false;
-    let mut balance = 0i32;
-    while i < chars.len() {
-        let c = chars[i];
-        if in_single {
-            if c == '\'' {
-                if i + 1 < chars.len() && chars[i + 1] == '\'' {
-                    i += 2;
-                    continue;
-                }
-                in_single = false;
-            }
-            i += 1;
-            continue;
-        }
-        if in_double {
-            if c == '\\' {
-                i += 2;
-                continue;
-            }
-            if c == '"' {
-                in_double = false;
-            }
-            i += 1;
-            continue;
-        }
-        if c == '\'' {
-            in_single = true;
-        } else if c == '"' {
-            in_double = true;
-        } else if c == '#' && (i == 0 || chars[i - 1].is_whitespace()) {
-            break;
-        } else if c == '[' || c == '{' {
-            balance += 1;
-        } else if c == ']' || c == '}' {
-            balance -= 1;
-            if balance < 0 {
-                return Err("閉じ括弧が対応していません。".to_string());
-            }
-        }
-        i += 1;
-    }
-    if in_single || in_double {
-        return Err("引用符が閉じられていません。".to_string());
-    }
-    Ok(balance)
-}
-
 fn collect_comments(lines: &[LineInfo], pos: &mut usize, min_indent: usize) -> Vec<String> {
     let mut comments = Vec::new();
     while *pos < lines.len() && lines[*pos].content.is_empty() {
@@ -806,7 +945,7 @@ fn split_key_value(content: &str) -> Result<Option<(String, QuoteStyle, String)>
         cursor.skip_spaces();
         if cursor.peek() == Some(':') {
             cursor.advance();
-            if cursor.is_eof() || cursor.peek().map(|c| c.is_whitespace()).unwrap_or(false) {
+            if cursor.is_eof() || cursor.peek().map(|c| separation(c)).unwrap_or(false) {
                 cursor.skip_spaces();
                 let rest = cursor.remaining().to_string();
                 return Ok(Some((key, style, rest)));
@@ -815,14 +954,18 @@ fn split_key_value(content: &str) -> Result<Option<(String, QuoteStyle, String)>
         return Ok(None);
     }
     for i in 0..chars.len() {
-        if chars[i] == ':' && (i + 1 == chars.len() || chars[i + 1].is_whitespace()) {
+        if chars[i] == ':' && (i + 1 == chars.len() || separation(chars[i + 1])) {
             let key_raw: String = chars[..i].iter().collect();
-            let key = key_raw.trim().to_string();
+            let key = key_raw.trim_matches(separation).to_string();
             if key.is_empty() {
                 return Err("キー名が空です。".to_string());
             }
             let rest: String = chars[i + 1..].iter().collect();
-            return Ok(Some((key, QuoteStyle::Plain, rest.trim().to_string())));
+            return Ok(Some((
+                key,
+                QuoteStyle::Plain,
+                rest.trim_matches(separation).to_string(),
+            )));
         }
     }
     Ok(None)
@@ -893,7 +1036,7 @@ fn parse_block_seq(
         let after_dash = if line.content == "-" {
             ""
         } else {
-            line.content[2..].trim()
+            line.content[2..].trim_matches(separation)
         };
         let line_comment = line.comment.clone();
         *pos += 1;
@@ -1046,7 +1189,7 @@ fn parse_block_map(
 }
 
 fn parse_inline_value(text: &str) -> Result<AstNode, String> {
-    let trimmed = text.trim();
+    let trimmed = text.trim_matches(separation);
     if trimmed.starts_with('*') || trimmed.starts_with('&') {
         return Err("YAMLのアンカー・エイリアスはサポートしていません。".to_string());
     }
@@ -1211,7 +1354,7 @@ impl<'a> FlowCursor<'a> {
     fn skip_ws_and_comments(&mut self) {
         loop {
             while let Some(c) = self.peek() {
-                if c.is_whitespace() {
+                if separation(c) {
                     self.advance();
                 } else {
                     break;
@@ -1269,7 +1412,7 @@ impl<'a> FlowCursor<'a> {
                         if c == ':' {
                             let after = &self.input[self.pos + 1..];
                             if after.is_empty()
-                                || after.starts_with(char::is_whitespace)
+                                || after.starts_with(separation)
                                 || after.starts_with([',', ']', '}'])
                             {
                                 break;
@@ -1280,13 +1423,13 @@ impl<'a> FlowCursor<'a> {
                     }
                     if c == '#' && self.pos > start {
                         let prev = self.input[..self.pos].chars().last().unwrap_or(' ');
-                        if prev.is_whitespace() {
+                        if separation(prev) {
                             break;
                         }
                     }
                     self.advance();
                 }
-                let token = self.input[start..self.pos].trim();
+                let token = self.input[start..self.pos].trim_matches(separation);
                 if token.is_empty() {
                     return Err(format!("不正なトークンです: {}", self.remaining()));
                 }
@@ -1393,13 +1536,39 @@ impl<'a> FlowCursor<'a> {
                     }
                     self.advance();
                 }
-                let k = self.input[start..self.pos].trim().to_string();
+                let k = self.input[start..self.pos]
+                    .trim_matches(separation)
+                    .to_string();
                 if k.is_empty() {
                     return Err("キー名が空です。".to_string());
                 }
                 Ok((k, QuoteStyle::Plain))
             }
             None => Err("キー名がありません。".to_string()),
+        }
+    }
+
+    fn unicode_hex(&mut self, digits: usize) -> Result<u32, String> {
+        let mut code = 0;
+        for _ in 0..digits {
+            let digit = self
+                .advance()
+                .and_then(|c| c.to_digit(16))
+                .ok_or("Unicodeエスケープが不正です。")?;
+            code = code * 16 + digit;
+        }
+        Ok(code)
+    }
+
+    fn fold_break(&mut self, out: &mut String, escaped: bool) {
+        self.skip_spaces();
+        if !escaped && self.peek() != Some('\n') {
+            out.push(' ');
+        }
+        while self.peek() == Some('\n') {
+            self.advance();
+            self.skip_spaces();
+            out.push('\n');
         }
     }
 
@@ -1424,22 +1593,39 @@ impl<'a> FlowCursor<'a> {
                     'b' => out.push('\u{0008}'),
                     'f' => out.push('\u{000c}'),
                     '0' => out.push('\0'),
-                    'u' => {
-                        let mut hex = String::new();
-                        for _ in 0..4 {
-                            hex.push(
-                                self.advance()
-                                    .ok_or_else(|| "Unicodeエスケープが不正です。".to_string())?,
-                            );
+                    '\n' => self.fold_break(&mut out, true),
+                    'a' => out.push('\x07'),
+                    'v' => out.push('\x0b'),
+                    'e' => out.push('\x1b'),
+                    'N' => out.push('\u{85}'),
+                    '_' => out.push('\u{a0}'),
+                    'L' => out.push('\u{2028}'),
+                    'P' => out.push('\u{2029}'),
+                    'u' | 'x' | 'U' => {
+                        let mut code = self.unicode_hex(match esc {
+                            'x' => 2,
+                            'u' => 4,
+                            _ => 8,
+                        })?;
+                        if esc == 'u'
+                            && (0xd800..=0xdbff).contains(&code)
+                            && self.remaining().starts_with("\\u")
+                        {
+                            self.pos += 2;
+                            let low = self.unicode_hex(4)?;
+                            if !(0xdc00..=0xdfff).contains(&low) {
+                                return Err("サロゲートペアが不正です。".into());
+                            }
+                            code = 0x10000 + (code - 0xd800) * 1024 + (low - 0xdc00);
                         }
-                        let code = u32::from_str_radix(&hex, 16)
-                            .map_err(|_| "Unicodeエスケープが不正です。".to_string())?;
                         let ch = char::from_u32(code)
                             .ok_or_else(|| "Unicodeスカラ値が不正です。".to_string())?;
                         out.push(ch);
                     }
                     other => out.push(other),
                 }
+            } else if c == '\n' {
+                self.fold_break(&mut out, false);
             } else {
                 out.push(c);
             }
@@ -1458,10 +1644,157 @@ impl<'a> FlowCursor<'a> {
                 } else {
                     return Ok(out);
                 }
+            } else if c == '\n' {
+                self.fold_break(&mut out, false);
             } else {
                 out.push(c);
             }
         }
         Err("単一引用符が閉じられていません。".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_quotes_unicode_and_implicit_scalars_round_trip() {
+        let source = parse_source(
+            "q.yaml",
+            "v: Hero's Sword # tag\nflow: [Don't, x\"y, 全角　#タグ, 　先頭空白, 末尾　]\n",
+            None,
+        );
+        assert_eq!(source.syntax_error, None);
+        assert_eq!(source.data.get("v").unwrap().text(), "Hero's Sword");
+        let flow = source.data.get("flow").unwrap().as_array().unwrap();
+        assert_eq!(
+            flow.iter().map(Data::text).collect::<Vec<_>>(),
+            ["Don't", "x\"y", "全角　#タグ", "　先頭空白", "末尾　"]
+        );
+        for value in [
+            "Hero's Sword",
+            "Don't panic",
+            "a\"b",
+            "全角　#タグ",
+            "　先頭空白",
+            "a\u{a0}#b",
+            "0x10",
+            "0Xff",
+            "0o10",
+            "0b10",
+            "null",
+            "True",
+            "12e8",
+            ".inf",
+            "077",
+            "18446744073709551615",
+        ] {
+            assert!(needs_quoting(value), "{value}");
+            let text = format_scalar(&Data::Str(value.into()), QuoteStyle::Plain, None);
+            assert_eq!(parse_structured_data(&text).unwrap().as_str(), Some(value));
+        }
+    }
+
+    #[test]
+    fn block_styles_chomping_and_indentation() {
+        for (style, expected) in [
+            ("|", "one\ntwo\n\nthree\n"),
+            ("|-", "one\ntwo\n\nthree"),
+            ("|+", "one\ntwo\n\nthree\n\n"),
+            (">", "one two\nthree\n"),
+            (">-", "one two\nthree"),
+            (">+", "one two\nthree\n\n"),
+        ] {
+            let text = format!("rows:\n  - text: {style} # note\n      one\n      two\n\n      three\n\n    end: 2\n");
+            let source = parse_source("b.yaml", &text, None);
+            assert_eq!(source.syntax_error, None, "{style}");
+            let row = source.data.get("rows").unwrap().get_index(0).unwrap();
+            assert_eq!(row.get("text").unwrap().text(), expected);
+            let written = serialize(&source, None);
+            assert!(written.contains("# note"));
+            assert_eq!(parse_structured_data(&written).unwrap(), source.data);
+        }
+        assert_eq!(
+            parse_structured_data("x: |\n  last")
+                .unwrap()
+                .get("x")
+                .unwrap()
+                .text(),
+            "last\n"
+        );
+        let values = parse_structured_data(
+            "- |2-\n   indent\n  # [unclosed \"\n- >-\n  one\n    code\n  end\n",
+        )
+        .unwrap();
+        assert_eq!(
+            values.get_index(0).unwrap().text(),
+            " indent\n# [unclosed \""
+        );
+        assert_eq!(values.get_index(1).unwrap().text(), "one\n  code\nend");
+    }
+
+    #[test]
+    fn plain_multiline_folds_only_indented_continuations() {
+        let source = parse_source(
+            "x",
+            "rows:\n  - t: first\n      folded\n\n      'second # note\n    id: 1\n",
+            None,
+        );
+        let row = source.data.get("rows").unwrap().get_index(0).unwrap();
+        assert_eq!(row.get("t").unwrap().text(), "first folded\n'second");
+        assert_eq!(row.get("id").unwrap().text(), "1");
+        assert!(serialize(&source, None).contains("# note"));
+        assert!(parse_structured_data("a: value\n  bad: indent\n").is_err());
+    }
+
+    #[test]
+    fn quoted_line_folding_and_utf16_pairs() {
+        let mut source = parse_source(
+            "q.yaml",
+            "a: 'line\n  folded\n\n  next'\nb: \"ab\\\n  cd\\uD83D\\uDE00\"\n",
+            None,
+        );
+        assert_eq!(source.data.get("a").unwrap().text(), "line folded\nnext");
+        assert_eq!(source.data.get("b").unwrap().text(), "abcd😀");
+        for bad in [r#""\uD800""#, r#""\uDC00""#, r#""\uD800\u0041""#] {
+            assert!(parse_structured_data(bad).is_err());
+        }
+        source
+            .data
+            .as_map_mut()
+            .unwrap()
+            .insert("a".into(), Data::Str("x\n'y\r\nz".into()));
+        let output = serialize(&source, None);
+        assert!(output.contains(r#""x\n'y\r\nz""#));
+        assert_eq!(parse_structured_data(&output).unwrap(), source.data);
+    }
+
+    #[test]
+    fn comments_follow_rows_through_reorder_edit_and_removal() {
+        let mut source = parse_source(
+            "rows.yaml",
+            "- id: 1 # 初級\n  title: 'One'\n- id: 2 # 上級\n  title: \"Two\"\n",
+            None,
+        );
+        let Data::Array(mut rows) = source.data.clone() else {
+            panic!()
+        };
+        rows.reverse();
+        rows[0]
+            .as_map_mut()
+            .unwrap()
+            .insert("title".into(), Data::Str("Changed".into()));
+        source.data = Data::Array(rows.clone());
+        assert_eq!(
+            serialize(&source, None),
+            "- id: 2 # 上級\n  title: \"Changed\"\n- id: 1 # 初級\n  title: 'One'\n"
+        );
+        rows.pop();
+        source.data = Data::Array(rows);
+        assert_eq!(
+            serialize(&source, None),
+            "- id: 2 # 上級\n  title: \"Changed\"\n"
+        );
     }
 }

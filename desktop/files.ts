@@ -146,6 +146,22 @@ export async function loadWorkspace(
     },
   };
 }
+export async function atomicWrite(file: string, bytes: string | Buffer) {
+  const temp = path.join(path.dirname(file), `.${randomUUID()}.tmp`);
+  const handle = await fs.open(temp, "wx");
+  try {
+    try {
+      await handle.writeFile(bytes);
+    } finally {
+      await handle.close();
+    }
+    await fs.rename(temp, file);
+  } catch (error) {
+    await fs.rm(temp, { force: true });
+    throw error;
+  }
+}
+
 export async function saveWorkspace(
   workspace: Workspace,
   request: SaveRequest,
@@ -153,6 +169,9 @@ export async function saveWorkspace(
   for (const name of [...request.files.map((f) => f.path), ...request.folders])
     if (name.split("/").some((part) => part.startsWith(".")))
       throw new Error("dotで始まる名前は読込対象外のため使用できません。");
+  const paths = [...request.files.map((f) => f.path), ...request.folders];
+  if (new Set(paths.map((p) => p.toLowerCase())).size !== paths.length)
+    throw new Error("保存先のパスが重複しています。");
   const desired = new Map(request.files.map((f) => [f.path, f]));
   if (
     desired.size !== request.files.length ||
@@ -160,11 +179,63 @@ export async function saveWorkspace(
   )
     throw new Error("保存先のパスが重複しています。");
   const old = new Map(workspace.baseline.map((f) => [f.path, f]));
+  const aliases = new Set<string>();
+  const listings = new Map<string, Map<string, string[]>>();
+  for (const name of desired.keys()) {
+    if (old.has(name)) continue;
+    const file = await safePath(workspace.root, `sources/${name}`);
+    const parent = path.dirname(file);
+    let listing = listings.get(parent);
+    if (!listing) {
+      listing = new Map();
+      listings.set(parent, listing);
+      let entries;
+      try {
+        entries = await fs.readdir(parent);
+      } catch (error: any) {
+        if (error.code === "ENOENT") continue;
+        throw error;
+      }
+      for (const entry of entries) {
+        const key = entry.toLowerCase();
+        listing.set(key, [...(listing.get(key) ?? []), entry]);
+      }
+    }
+    const existing = listing.get(path.basename(file).toLowerCase());
+    if (!existing) continue;
+    const original = path.join(parent, existing[0]);
+    const previous = path
+      .relative(path.join(workspace.root, "sources"), original)
+      .split(path.sep)
+      .join("/");
+    if (existing.length !== 1 || !old.has(previous) || desired.has(previous))
+      throw new Error(
+        `外部で変更されています。保存先のパスが重複しています: ${name}`,
+      );
+    if ((await optionalRead(file)) !== null) {
+      aliases.add(original);
+      aliases.add(file);
+    }
+  }
+  async function readSpelling(file: string) {
+    if (
+      aliases.has(file) &&
+      !(await fs.readdir(path.dirname(file))).includes(path.basename(file))
+    )
+      return null;
+    return optionalRead(file);
+  }
   const guards = workspace.display ? displaySaveGuards(workspace.baseline, request.files) : [];
   async function verifyGuards(state: "before" | "after") {
     for (const guard of guards)
-      if (await optionalRead(await safePath(workspace.root, `sources/${guard.path}`)) !== guard[state])
-        throw new Error(`外部で変更されています: ${guard.path}。入力は保持しています。`);
+      if (
+        (await readSpelling(
+          await safePath(workspace.root, `sources/${guard.path}`),
+        )) !== guard[state]
+      )
+        throw new Error(
+          `外部で変更されています: ${guard.path}。入力は保持しています。`,
+        );
   }
   await verifyGuards("before");
   const names = new Set([...old.keys(), ...desired.keys()]);
@@ -178,7 +249,7 @@ export async function saveWorkspace(
     const before = old.get(name)?.text ?? null;
     const after = desired.get(name)?.text ?? null;
     if (before === after) continue;
-    const current = await optionalRead(file);
+    const current = await readSpelling(file);
     if (current !== before)
       throw new Error(
         `外部で変更されています: ${name}。保存を中止しました。現在の入力は保持しています。`,
@@ -196,6 +267,9 @@ export async function saveWorkspace(
       after: configText,
     });
   }
+  const order = (change: (typeof changes)[number]) =>
+    change.after !== null ? 1 : aliases.has(change.file) ? 0 : 2;
+  changes.sort((a, b) => order(a) - order(b));
   const directories = await Promise.all(
     request.folders.map((f) => safePath(workspace.root, `sources/${f}`)),
   );
@@ -205,13 +279,29 @@ export async function saveWorkspace(
     .sort((a, b) => b.split("/").length - a.split("/").length)
     .map((name) => safePath(workspace.root, `sources/${name}`)));
   const removals = new Set([...changes.filter((c) => c.after === null).map((c) => c.file), ...removedFolders]);
+  const finder: string[] = [];
   for (const dir of removedFolders) {
     let entries;
     try { entries = await fs.readdir(dir, { withFileTypes: true }); }
     catch (error: any) { if (error.code === "ENOENT") continue; throw error; }
-    for (const entry of entries)
+    for (const entry of entries) {
+      if (entry.name === ".DS_Store" && entry.isFile()) {
+        const file = path.join(dir, entry.name);
+        const handle = await fs.open(file, "r");
+        try {
+          const header = Buffer.alloc(8);
+          await handle.read(header);
+          if (header.equals(Buffer.from("0000000142756431", "hex"))) {
+            finder.push(file);
+            continue;
+          }
+        } finally {
+          await handle.close();
+        }
+      }
       if (!removals.has(path.join(dir, entry.name)) || entry.isSymbolicLink())
         throw new Error(`保存対象外の項目があるためfolderを削除できません: ${path.join(dir, entry.name)}`);
+    }
   }
   const transaction = await safePath(
     workspace.root,
@@ -236,7 +326,15 @@ export async function saveWorkspace(
     if (change.after !== null)
       await fs.writeFile(path.join(transaction, `${i}.after`), change.after);
   }
-  await fs.writeFile(path.join(transaction, "removed-folders.json"), JSON.stringify(removedFolders));
+  await fs.writeFile(
+    path.join(transaction, "removed-folders.json"),
+    JSON.stringify(removedFolders),
+  );
+  await fs.writeFile(
+    path.join(transaction, "finder.json"),
+    JSON.stringify(finder),
+  );
+  const parked: [string, string][] = [];
   const applied: typeof changes = [];
   const removed: string[] = [];
   try {
@@ -247,13 +345,19 @@ export async function saveWorkspace(
       if ((await optionalRead(change.file)) !== change.before)
         throw new Error(`保存中に外部変更を検出しました: ${change.file}`);
       await fs.mkdir(path.dirname(change.file), { recursive: true });
-      if (change.after === null) await fs.unlink(change.file);
-      else {
-        const temporary = `${change.file}.${randomUUID()}.tmp`;
-        await fs.writeFile(temporary, change.after, { flag: "wx" });
-        await fs.rename(temporary, change.file);
-      }
+      if (change.after !== null) await atomicWrite(change.file, change.after);
+      else if (aliases.has(change.file))
+        await fs.rename(
+          change.file,
+          path.join(transaction, `${applied.length}.original`),
+        );
+      else await fs.unlink(change.file);
       applied.push(change);
+    }
+    for (const [i, file] of finder.entries()) {
+      const backup = path.join(transaction, `${i}.DS_Store`);
+      await fs.rename(file, backup);
+      parked.push([file, backup]);
     }
     for (const dir of removedFolders) {
       try { await fs.rmdir(dir); removed.push(dir); }
@@ -263,8 +367,18 @@ export async function saveWorkspace(
   } catch (error) {
     let recoveryFailed = false;
     for (const dir of removed.reverse()) {
-      try { await fs.mkdir(dir, { recursive: true }); }
-      catch { recoveryFailed = true; }
+      try {
+        await fs.mkdir(dir, { recursive: true });
+      } catch {
+        recoveryFailed = true;
+      }
+    }
+    for (const [file, backup] of parked) {
+      try {
+        await fs.copyFile(backup, file, fs.constants.COPYFILE_EXCL);
+      } catch {
+        recoveryFailed = true;
+      }
     }
     for (const change of applied.reverse()) {
       try {

@@ -10,7 +10,7 @@ Basis: 2026-10-22 Human requestによる「MasterDataリポジトリを一般公
 ### 1. 解決する問題と対象シナリオ
 - **初見の訪問者**:
   - リポジトリに訪れた瞬間、MasterDataが「テーブルデータと型定義を同一ワークスペースで編集し、型安全なC# / MasterMemoryバイナリを生成するマスターデータエディタ」であることを3秒で理解できる。
-  - インストールなしで即座にブラウザ版（GitHub Pages）を開き、サンプルデータを読み込んで操作感を試せる。
+  - インストールなしで即座にブラウザ版（GitHub Pages）を開き、新規プロジェクト作成またはローカルプロジェクト選択で操作感を試せる。サンプルプロジェクト体験はDesktop版で提供する。
   - 実際のUI（Light / Darkテーマ、テーブル編集画面）をスクリーンショットで事前に確認できる。
 - **Desktopユーザー**:
   - GitHub Releasesから自身のOS（macOS Apple Silicon / Intel、Windows x64、Linux）に合った配布物をダウンロードし、インストール・起動できる。
@@ -59,7 +59,7 @@ Basis: 2026-10-22 Human requestによる「MasterDataリポジトリを一般公
       - LightテーマおよびDarkテーマでの実際のテーブル編集画面（実機キャプチャ）。
    4. **今すぐブラウザで試す（30秒クイックスタート）**:
       - Web版URL（https://kamahir0.github.io/masterdata/）。
-      - 「サンプルで試す」または `samples/Adventure` フォルダ選択による即時体験。
+      - 「新しく作る」またはローカルフォルダの「プロジェクトを開く」（例: リポジトリ同梱の `samples/Adventure`）による即時体験。サンプルワンクリック体験はDesktop版の案内に配置する。根拠: [レビュー改修](../spec-changes/0035-product-review-remediation.md)。
    5. **利用形態別の利用ガイド**:
       - **Desktop版**: ダウンロード、インストール、起動方法、未署名アプリの開き方、Build / Publishに必要な .NET 8 SDKの案内。
       - **Web版**: 対応ブラウザ（Chromium系推奨）、機能境界、ローカル保存と復旧の安全性。
@@ -79,7 +79,7 @@ Basis: 2026-10-22 Human requestによる「MasterDataリポジトリを一般公
 
 ## DIST-002 — 実機スクリーンショットの自動生成
 
-1. Playwrightテストスクリプト（`tools/capture-screenshots.mjs`）を作成し、実アプリをヘッドレス起動して以下を自動撮影する：
+1. Playwrightテストスクリプト（`tools/capture-screenshots.ts`）を作成し、実アプリをヘッドレス起動して以下を自動撮影する：
    - `docs/images/screenshot-light.png`: サンプルプロジェクト（`samples/Adventure`）のアイテムテーブル編集画面（Lightテーマ）。
    - `docs/images/screenshot-dark.png`: 同画面（Darkテーマ）。
 2. 画像はPNG形式で保存し、GitHub上で鮮明にプレビューできるよう適切な解像度（1440x900等の標準デスクトップサイズ）で生成する。

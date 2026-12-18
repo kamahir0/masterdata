@@ -1,6 +1,6 @@
 # Browser Authoring
 
-Status: Implemented
+Status: Approved
 
 Basis: 2026-10-22 Humanとの検討。Human Proposalは「静的配信」「ローカルのプロジェクトを選択」「編集中はインメモリ」「保存時だけI/O」。HumanがBrowser版ではBuild / Publishと関連UIを持たない方針を仕様化するよう依頼した。以下の対応ブラウザ、保存と復旧、UI分岐の具体化はAgent Decisionであり、Humanが個別に承認した実装詳細ではない。
 
@@ -16,7 +16,7 @@ Basis: 2026-10-22 Humanとの検討。Human Proposalは「静的配信」「ロ�
 
 初期対象は**デスクトップ版Chrome / Edgeなど、必要なローカルDirectory Pickerと読み書きAPIを提供するChromium系ブラウザ**。HTTPS等のsecure contextで静的配信する。Safari / Firefox、モバイル、ネットワーク共有・クラウド同期特有のfilesystem挙動、Web上のBuild / Publish、サーバー保存・アカウント・同期、ローカル補助サービス、PWAインストール必須化は初期対象外とする。sample作成は初期スコープに含めない（Agent Decision）。ブラウザ内の新規Project作成は[WEB-001](#web-001--配布とローカルproject選択)に従い提供する。
 
-Change provenance: [表の操作位置とBrowserの識別表示](../spec-changes/0026-table-navigation-and-browser-identity.md)、[Browserのプロジェクト新規作成](../spec-changes/0027-browser-project-create.md)。
+Change provenance: [レビュー改修](../spec-changes/0035-product-review-remediation.md)、[表の操作位置とBrowserの識別表示](../spec-changes/0026-table-navigation-and-browser-identity.md)、[Browserのプロジェクト新規作成](../spec-changes/0027-browser-project-create.md)。
 
 ## WEB-001 — 配布とローカルProject選択
 
@@ -50,7 +50,7 @@ Change provenance: [表の操作位置とBrowserの識別表示](../spec-changes
 
 - Save対象の全pathについて**書き込み前の事前検査**を行う。オープン時または直近成功Save時の基準と現在のディスク内容を比較し、外部変更、削除、同名衝突、権限喪失を検出したら、黙って上書き・削除せず、理由と再オープン等の回復手段を示す。保存直前の再確認も行う。別tabで同じProjectを編集した場合も競合対象とする。
 - BrowserのファイルAPIに**複数ファイル一括の原子的commitはない**ことを前提とする。Save Allを「一つのatomic write」と説明しない。適用前に変更内容・原文を復旧可能な形で確保し、複数対象の途中失敗時には安全なrollbackを試みる。復旧不能なら変更済み / 未変更 / 要回復のpathと退避データを保持・提示する。復旧情報を消す前に、実ファイル状態を検証する。
-- 書込み・削除の部分成功、ページ終了、ブラウザ強制終了、ディスク容量不足、権限取消しのあとでも、古い基準で次のSaveを安全とみなさない。未解決の保存トランザクションがある場合は通常保存を進めず、状態照合・復旧手順に導く。
+- 書込み・削除の部分成功、ページ終了、ブラウザ強制終了、ディスク容量不足、権限取消しのあとでも、古い基準で次のSaveを安全とみなさない。未解決の保存トランザクションがある場合は通常保存を進めず、状態照合・復旧手順に導く。第三の外部変更により復旧・採用が拒否された場合は復旧情報を自動削除せず、対象ファイルと安全な対処手順（外部変更の退避・照合後の再試行）を画面で案内する。
 - 単一fileの書込みストリームがcloseまで反映されない性質と、複数fileにまたがる原子性の欠如を区別する。Native側と同等の**データ保護の目的**を維持するが、Browser上で同等のOSレベル原子性が存在するとは主張しない。
 - どの対象が保存されたか検証できない場合、完了通知・dirty解除・Project切替を成功扱いにしない。下記の保存・回復プロトコルを実ブラウザで故障注入して確認する。
 

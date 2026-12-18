@@ -1,11 +1,11 @@
 # Desktop Authoring
 
-Status: Implemented
+Status: Approved
 
 Approval mode: Agent-autonomous
 Basis: 2026-10-17 Humanの実装・判断委任。別passで製品像、旧資料との境界、途中状態・回復、観察可能なacceptanceをreviewし、Blockingなし。ライブラリ選定・新format・Build対象をAgent Decisionとして採用。Human gate: None within delegated scope。
 
-Change provenance: [タブ選択アニメーション時間の調整](../spec-changes/0028-file-tab-selection-motion-duration.md)、[表の操作位置とBrowserの識別表示](../spec-changes/0026-table-navigation-and-browser-identity.md)、[レビューで判明した編集対象と保存の保護](../spec-changes/0025-review-data-safety.md)、[Explorer新規作成のEscape取消](../spec-changes/0024-explorer-create-escape.md)、[業務ツールとしてのUI文言の統一と過剰なスローガンの排除](../spec-changes/0020-business-app-ui-copy.md)、[操作と選択のfeedback](../spec-changes/0019-workbench-action-and-selection-feedback.md)、[モダンworkbench](../spec-changes/0018-modern-workbench-surfaces.md)、[Explorerの移動拒否理由](../spec-changes/0014-explorer-drop-reasons.md)、[Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)、[表の表示対象・tab退出・標準menu](../spec-changes/0012-table-scope-tab-exit-context-menu.md)、[TOMLプロジェクトファイル](../spec-changes/0011-toml-project-file.md)、[項目編集と直接操作](../spec-changes/0010-object-lists-and-direct-manipulation.md)、[視認できる削除feedback](../spec-changes/0009-visible-deletion-feedback.md)、[編集基盤とExplorer](../spec-changes/0008-editing-foundation-and-explorer.md)、[結果feedbackとBuild操作](../spec-changes/0007-result-feedback-and-build-controls.md)、[compact workbench](../spec-changes/0006-compact-editor-workbench.md)、[保存・Explorer・構造編集feedback](../spec-changes/0005-editor-save-explorer-motion.md)、[値入力の共通枠](../spec-changes/0004-value-input-frame.md)、[開発版の起動入口](../spec-changes/0003-development-app-discovery.md)、[Tauri移行と開発版install](../spec-changes/0002-tauri-development-install.md)、 [編集対象・一時操作・表示の整理](../spec-changes/0001-editor-interaction-polish.md)。
+Change provenance: [レビュー改修](../spec-changes/0035-product-review-remediation.md)、[タブ選択アニメーション時間の調整](../spec-changes/0028-file-tab-selection-motion-duration.md)、[表の操作位置とBrowserの識別表示](../spec-changes/0026-table-navigation-and-browser-identity.md)、[レビューで判明した編集対象と保存の保護](../spec-changes/0025-review-data-safety.md)、[Explorer新規作成のEscape取消](../spec-changes/0024-explorer-create-escape.md)、[業務ツールとしてのUI文言の統一と過剰なスローガンの排除](../spec-changes/0020-business-app-ui-copy.md)、[操作と選択のfeedback](../spec-changes/0019-workbench-action-and-selection-feedback.md)、[モダンworkbench](../spec-changes/0018-modern-workbench-surfaces.md)、[Explorerの移動拒否理由](../spec-changes/0014-explorer-drop-reasons.md)、[Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)、[表の表示対象・tab退出・標準menu](../spec-changes/0012-table-scope-tab-exit-context-menu.md)、[TOMLプロジェクトファイル](../spec-changes/0011-toml-project-file.md)、[項目編集と直接操作](../spec-changes/0010-object-lists-and-direct-manipulation.md)、[視認できる削除feedback](../spec-changes/0009-visible-deletion-feedback.md)、[編集基盤とExplorer](../spec-changes/0008-editing-foundation-and-explorer.md)、[結果feedbackとBuild操作](../spec-changes/0007-result-feedback-and-build-controls.md)、[compact workbench](../spec-changes/0006-compact-editor-workbench.md)、[保存・Explorer・構造編集feedback](../spec-changes/0005-editor-save-explorer-motion.md)、[値入力の共通枠](../spec-changes/0004-value-input-frame.md)、[開発版の起動入口](../spec-changes/0003-development-app-discovery.md)、[Tauri移行と開発版install](../spec-changes/0002-tauri-development-install.md)、 [編集対象・一時操作・表示の整理](../spec-changes/0001-editor-interaction-polish.md)。
 
 表には[表示専用の関数列と書式](display-evaluation.md)を重ねられる。[表示定義](display-schema.md)をスキーマと組にして保存する。
 
@@ -19,7 +19,7 @@ Humanの製品像、豊かな標準UI・motion、Enum / Customの非modal編集�
 
 ## EDIT-002 — 履歴・保存
 
-操作単位のProject Undo / Redoを用意し、関連sourceを変更するrename等も一括で戻せる。Saveは履歴を消さず、保存済み状態は履歴と独立して追跡する。新規・削除・rename・移動もdraft操作とし、Save前にdiskへ反映しない。入力途中のローカル値はcommit前のEscで取消し、commit後はUndoする。日本語IMEの確定Enterを操作ショートカットへ流用しない。
+操作単位のProject Undo / Redoを用意し、関連sourceを変更するrename等も一括で戻せる。Saveは履歴を消さず、保存済み状態は履歴と独立して追跡する。新規・削除・rename・移動もdraft操作とし、Save前にdiskへ反映しない。入力途中のローカル値はcommit前のEscで取消し、commit後はUndoする。仮想表で編集中のセルがスクロールにより画面外へ移動しても未確定入力を破棄せず、保存・Build・終了確認で同じ入力を反映する。日本語IMEの確定Enterを操作ショートカットへ流用しない。
 
 「保存」とCmd/Ctrl+Sは現在file、「すべて保存」とCmd/Ctrl+Shift+Sは全変更を対象にする。現在fileの保存で他file・設定・無関係なfolder変更を暗黙保存しない。対象fileの移動・作成に必要な親folderは作る。波及した他fileの編集は未保存で保持し、全保存で確定する。対象fileなしの通常保存は無効。入力のblur確定で新規fileが開かれた場合は、そのfileを今回の保存対象にする。window close / Project切替前の「保存して続ける」は全保存する。保存状態は保存I/O中の追加入力を保持し、Explorer・tab・全体で直ちに一致する。
 
@@ -91,7 +91,7 @@ C#定義とMasterMemory binaryは.NET / MasterMemoryで生成し、生成binary�
 
 React / Ant DesignのTable、Tree、Input、Select、Switch、Tabs、Dropdown、Drawer、Modal、Notification等を広く使う。通常操作に共通tokenとmotionを伴わせ、入力をアニメーション完了待ちにしない。追加・削除・並替え・panel切替にも動きを付ける。表の行・列、Enum / Flags member、Custom field、配列、Explorer新規項目には約280msの出現、並替えには約260msの緩やかなease-outを使う。Build / Publish結果にも対象を絞った出現feedbackを付ける。dropdown・folder・panel開閉やdrag previewは約100〜160msの即応を維持する。配列を含む並替えdragはpointer追従と隣接要素のpreviewを示し、drop時に一つのUndo単位で確定する。Esc / pointer取消ではdraftを変えない。補間の完了前も入力・追加・Undo・close・dragができ、連続操作では前のmotionを安全に打ち切り / 接続する。virtual mountを実追加と区別し、新規行 / 列を表示してfeedbackを届ける。record追加は新規行へ移ってすぐ入力でき、検索中の明示追加は検索を解除する。遅延focusで既に移動したユーザーを引き戻さない。単なる入力・保存ack・scroll・folder開閉で既存項目の出現を再生しない。reduced motionでは補間を抑える。全体明滅、診断増減による表位置の移動、更新でのfocus消失を避ける。テーマ、reduced motion、文字とariaによる状態、キーボード操作を備える。
 
-保存状態はiconとtooltip / accessible nameで示し、通常画面で「未保存の変更」の文やfile数・メモリ編集中の説明を重ねない。設定表示は「モーション: ON / OFF」、FlagsのNone表示は「None」に統一する。folderとProblemsの開閉は約100〜120msのOutExpo相当ease-outを使う。
+保存状態はiconとtooltip / accessible nameで示し、通常画面で「未保存の変更」の文やfile数・メモリ編集中の説明を重ねない。モーション設定は「システム（OS 追従・既定）/ ON / OFF」を選べ、FlagsのNone表示は「None」に統一する。folderとProblemsの開閉は約100〜120msのOutExpo相当ease-outを使う。
 
 
 editor設定とproject設定を別の入口・画面にする。editor設定はPC内で保存し、project dirty / Undoから独立させる。themeはLight / Dark / System（初期System）、SystemではOSの変更に追従する。file tabsは一行scroll（初期）または自動折返しを選べる。折返しが多数になればtab帯内を縦scrollして編集領域を保つ。Explorer visibilityとmotionもeditor preferenceで、変更時にsessionをreloadしない。darkの基調は黒に近い無彩色、lightは白・灰色とし、緑accentでactive / focusを示す。error / warningの意味色を保持する。titlebar・操作帯・tabs・modeをcompactにし、大きい見出しとpathの重複を圧縮する。定義名の直接編集、型表示、日常操作と設定への入口を保ち、最小window幅で重ねない。
@@ -147,7 +147,7 @@ file tabとExplorerのfileは共通の名前変更・削除・パスをコピー
 
 Explorerのdrag先判定と表示を一致させる。folder中央はそのfolderをhighlightし、file / node間は親folderへの明瞭な挿入線、空白・見出しはsources rootへのExplorer全体のhighlightを示す。祖先への移動を許可し、自己・子孫・衝突は拒否する。拒否時はdrag中にExplorer内で理由を文字表示し、同名衝突なら名前・移動先と名前変更 / 別folder選択による対処を示す。判定は検索対象だけでなく全draftに行う。拒否のdrop eventが届いた場合も同じ理由を通知する。上書き・mergeは行わず、draft / Undo / diskを変更しない。feedbackはpointer / focusや行位置を変えず、許可先への切替・領域外・drag終了 / 取消で回収する。同じ場所は変更なし。hover展開・取消・Undoを保持する。展開folderの下端から子孫へ細い階層線を描き、末端はnode側へ直角に折れてicon手前で止まる。triangle hover背景はtriangle付近に収め、resize境界はsticky headerより前に出す。
 
-仮想表では削除によるscroll終端の自動補正でも可視行 / 列の退出と後続配置を連動させ、sticky列 / headerをsnapshotで覆わず、画面外の全件をmountしない。行操作・配布タグは左の固定領域に置く。固定領域のcontrol以外のclickで行全体を選択し、Ctrl / Cmdで追加解除、Shiftで範囲選択できる。indexは選択可能textにしない。入力・タグ・menu・drag・コピー・Deleteを保持する。
+仮想表では削除によるscroll終端の自動補正でも可視行 / 列の退出と後続配置を連動させ、sticky列 / headerをsnapshotで覆わず、画面外の全件をmountしない。行操作・配布タグは左の固定領域に置く。固定領域のcontrol以外のclickで行全体を選択し、Ctrl / Cmdで追加解除、Shiftで範囲選択できる。行選択とセル選択の境界を明確にし、検索・フィルタで非表示になった行をDelete / Backspaceで暗黙削除しない。indexは選択可能textにしない。入力・タグ・menu・drag・コピー・Delete / Backspaceを保持する。
 
 レコード追加先は現在の表示対象fileから一意に決め、「追加先ファイル」UIは置かない。複数sourceの「すべてのデータ」では追加buttonと複製をdisabledにし、表示選択で一つのfileを選ぶ案内をtooltip / accessible descriptionに示す。既存行数を超えるpasteも一括拒否し、理由とfile選択による回復を示す。既存recordの編集・範囲内paste・削除・移動は維持する。単一source表では全表示でも追加できる。検索結果のfile数で規則を変えない。単一file表示では追加・複製・paste拡張をそのfileだけに行う。空のテーブルデータfile作成後はそのfileを開いて追加・保存でき、選択fileがUndo等で消えたら全表示へ戻る。
 

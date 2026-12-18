@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { flushSync } from "react-dom";
 
 export function useTableViewport(
@@ -8,6 +8,7 @@ export function useTableViewport(
   hasRows = true,
 ) {
   const [height, setHeight] = useState(400);
+  const syncedLeft = useRef(0);
   useLayoutEffect(() => {
     const element = root.current;
     const header =
@@ -18,6 +19,7 @@ export function useTableViewport(
       ".ant-table-tbody-virtual-holder, .ant-table-body",
     );
     if (!element || !header || !body) return;
+    syncedLeft.current = header.scrollLeft;
     const measure = () => {
       setHeight(Math.max(
         1,
@@ -40,6 +42,7 @@ export function useTableViewport(
         // Imperative virtual scroll does not emit onVirtualScroll; synchronize
         // the native header explicitly as well as the virtual body.
         header.scrollLeft = left;
+        syncedLeft.current = header.scrollLeft;
         if (body.matches(".ant-table-body")) body.scrollLeft = header.scrollLeft;
         else flushSync(() => table.current?.scrollTo({ left: header.scrollLeft }));
       } finally {
@@ -66,11 +69,37 @@ export function useTableViewport(
       target.scrollLeft = 0;
       scrollTo(left);
     };
+    // Native scrollIntoView/focus on a header control updates header.scrollLeft
+    // synchronously while deferring its scroll event to the next frame. Sync
+    // before pointerdown/focusin so an async re-render (e.g. validation) cannot
+    // snap header.scrollLeft back to the virtual body's stale offset mid-click.
+    const syncHeaderBeforeInteraction = () => {
+      if (!synchronizing && header.scrollLeft !== syncedLeft.current) {
+        scrollTo(header.scrollLeft);
+      }
+    };
     element.addEventListener("scroll", onScroll, true);
+    header.addEventListener("pointerdown", syncHeaderBeforeInteraction, true);
+    header.addEventListener("focusin", syncHeaderBeforeInteraction, true);
     return () => {
       observer.disconnect();
       element.removeEventListener("scroll", onScroll, true);
+      header.removeEventListener("pointerdown", syncHeaderBeforeInteraction, true);
+      header.removeEventListener("focusin", syncHeaderBeforeInteraction, true);
     };
   }, [root, table, sourceId, hasRows]);
+  // Re-sync before AntD Table's passive useEffect(triggerOnScroll) runs after
+  // any re-render (such as async validation finishing right after scrollIntoView).
+  useLayoutEffect(() => {
+    const header =
+      root.current?.querySelector<HTMLElement>(".ant-table-header");
+    const body = root.current?.querySelector<HTMLElement>(
+      ".ant-table-tbody-virtual-holder, .ant-table-body",
+    );
+    if (!header || !body || header.scrollLeft === syncedLeft.current) return;
+    syncedLeft.current = header.scrollLeft;
+    if (body.matches(".ant-table-body")) body.scrollLeft = header.scrollLeft;
+    else table.current?.scrollTo({ left: header.scrollLeft });
+  });
   return height;
 }

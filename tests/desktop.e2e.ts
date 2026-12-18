@@ -4238,6 +4238,7 @@ test("検索で隠れた選択行がDelete・Backspaceで削除されない", as
   await page.keyboard.press("Backspace");
   await search.fill("");
   await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
   const saved = parse(
     await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
   );
@@ -4255,6 +4256,7 @@ test("large virtual grid retains uncommitted input across offscreen scroll and f
   });
   await expect(page.getByLabel("message 行1", { exact: true })).toHaveCount(0);
   await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
   const saved = parse(
     await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
   );
@@ -4297,10 +4299,12 @@ test("参照中マスター値のキー重複変更は誤統合を防ぎ、参�
   await refButtons.nth(0).click();
   await page.getByRole("combobox", { name: "参照するマスター値" }).click();
   await page.getByText("Limits / 1 · Value1", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Limits / 1（通常の案内）" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
   await refButtons.first().click();
   await page.getByRole("combobox", { name: "参照するマスター値" }).click();
   await page.getByText("Limits / 2 · Value2", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Limits / 2（緊急の案内）" })).toBeVisible();
   await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
 
   await selectSource("Limits");
@@ -4312,6 +4316,7 @@ test("参照中マスター値のキー重複変更は誤統合を防ぎ、参�
   await firstKey.fill("3");
   await firstKey.press("Enter");
   await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
   const saved = parse(
     await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
   );

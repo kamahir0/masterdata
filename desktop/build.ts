@@ -65,8 +65,8 @@ export async function dotnetExecutable(
     ".NET SDKが見つかりません。.NET 8以降のSDKをインストールしてください。編集と保存はそのまま利用できます。",
   );
 }
-export const publicName = (name: string) =>
-  name.replace(/(^|[-_ ])([a-zA-Z])/g, (_, __, c) => c.toUpperCase());
+import { publicName } from "../src/core/namespaces";
+export { publicName };
 const quote = (s: string) => JSON.stringify(s);
 function className(table: TableInfo) {
   return String(table.source.data.csharpName || publicName(table.name));

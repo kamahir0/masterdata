@@ -10,13 +10,14 @@ import {
   uid,
   setIn,
   fieldsOf,
+  isObject,
   tables,
   typeKind,
   defaultConfig,
 } from "./types";
 import { serialize, parseSource } from "./yaml";
 import { defaultValue, newRecord } from "./schema";
-import { inheritIdentity, withIdentity } from "./identity";
+import { inheritIdentity } from "./identity";
 import { mapRecords, mapTypedValue } from "./structure";
 import {
   removeNamespaceFolders,
@@ -334,7 +335,7 @@ export class Session {
   }
   create(item: Source | string) {
     const path = typeof item === "string" ? item : item.path;
-    this.checkDestination(path);
+    this.checkDestination(path, typeof item !== "string");
     this.change(typeof item === "string" ? "フォルダを作成" : "新規作成", (s) =>
       typeof item === "string"
         ? { ...s, folders: [...s.folders, item] }
@@ -344,7 +345,7 @@ export class Session {
   move(oldPath: string, newPath: string) {
     if (!newPath || newPath === oldPath || newPath.startsWith(`${oldPath}/`))
       return;
-    this.checkDestination(newPath);
+    this.checkDestination(newPath, this.state.snapshot.sources.some((s) => s.path === oldPath));
     const rename = (p: string) =>
       p === oldPath
         ? newPath
@@ -369,15 +370,18 @@ export class Session {
       };
     });
   }
-  private checkDestination(newPath: string) {
+  private checkDestination(newPath: string, file: boolean) {
     if (
       newPath
         .split("/")
-        .some((p) => !p || p === "." || p === ".." || /[:\\\x00-\x1f]/.test(p))
+        .some((p) => !p || /[. ]$|[:<>"|?*\\\x00-\x1f]/.test(p) ||
+          /^(con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(p))
     )
       throw new Error("名前に使用できない文字があります。");
     if (newPath.split("/").some((p) => p.startsWith(".")))
       throw new Error("dotで始まる名前は読込対象外のため使用できません。");
+    if (file && !/\.ya?ml$/i.test(newPath))
+      throw new Error("ファイルの拡張子は .yaml または .yml にしてください。");
     const s = this.state.snapshot;
     if (
       s.sources.some((f) => f.path === newPath) ||
@@ -441,7 +445,7 @@ export class Session {
         source,
         source.data.custom ? source.data.name : null,
         (record) =>
-          name in record
+          Object.hasOwn(record, name)
             ? record
             : {
                 ...record,
@@ -570,41 +574,14 @@ export class Session {
     if (fields.some((f, i) => i !== index && f.name === name))
       throw new Error("同名の項目があります。");
     const isCustom = !!source.data?.custom;
-    function rewrite(
-      value: any,
-      type: string,
-      field: Field,
-      seen: Set<string>,
-    ): any {
-      if (value === null || value === undefined) return value;
-      if (field.array && Array.isArray(value))
-        return withIdentity(
-          value,
-          value.map((v) => rewrite(v, type, { ...field, array: false }, seen)),
-        );
-      if (value?.$masterValue) return value;
-      if (!value || typeof value !== "object" || Array.isArray(value))
-        return value;
-      const def = thisSnapshot.sources.find(
-        (s) => s.data?.name === type && s.data?.custom,
-      );
-      if (!def || seen.has(type)) return value;
-      const next = { ...value };
-      const seenNext = new Set(seen).add(type);
-      if (type === source.data.name && old in next) {
-        next[name] = next[old];
+    this.change("項目名を変更", (s) => {
+      const sources = mapRecords(s, source, isCustom ? source.data.name : null, (record) => {
+        if (!isObject(record) || !Object.hasOwn(record, old)) return record;
+        const next = { ...record, [name]: record[old] };
         delete next[old];
-      }
-      for (const f of fieldsOf(def)) {
-        const key = type === source.data.name && f.name === old ? name : f.name;
-        next[key] = rewrite(next[key], f.type, f, seenNext);
-      }
-      return withIdentity(value, next);
-    }
-    const thisSnapshot = this.state.snapshot;
-    this.change("項目名を変更", (s) => ({
-      ...s,
-      sources: s.sources.map((f) => {
+        return next;
+      });
+      return { ...s, sources: sources.map((f) => {
         let data = f.data;
         if (f.id === id)
           data = setIn(
@@ -615,19 +592,9 @@ export class Session {
             name,
           );
         if (!isCustom && (f.id === id || (!isMaster(source) && !isMaster(f) && f.data?.table === source.data.table))) {
-          if (Array.isArray(data.records))
-            data = {
-              ...data,
-              records: data.records.map((r: any) => {
-                if (!r || typeof r !== "object" || !(old in r)) return r;
-                const n = { ...r, [name]: r[old] };
-                delete n[old];
-                return n;
-              }),
-            };
           for (const key of ["primaryKey", "secondaryKeys", "references"])
             if (data[key]) {
-              const updateKey = (k: any) => ({
+              const updateKey = (k: any) => !isObject(k) ? k : ({
                 ...k,
                 fields: Array.isArray(k.fields)
                   ? k.fields.map((n: string) => (n === old ? name : n))
@@ -669,29 +636,9 @@ export class Session {
                 : r,
             ),
           };
-        if (isCustom && Array.isArray(data?.records)) {
-          const table = isMaster(f) ? { fields: fieldsOf(f) } : tables(s).find((t) => t.name === data.table);
-          if (table)
-            data = {
-              ...data,
-              records: data.records.map((r: any) =>
-                !r || typeof r !== "object" || Array.isArray(r)
-                  ? r
-                  : Object.fromEntries(
-                      Object.entries(r).map(([k, v]) => {
-                        const field = table.fields.find((f) => f.name === k);
-                        return [
-                          k,
-                          field ? rewrite(v, field.type, field, new Set()) : v,
-                        ];
-                      }),
-                    ),
-              ),
-            };
-        }
         return data === f.data ? f : { ...f, data };
-      }),
-    }));
+      }) };
+    });
   }
   renameMaster(id: string, name: string, index?: number, key?: Data) {
     const source = this.state.snapshot.sources.find(s => s.id === id)!;
@@ -700,6 +647,32 @@ export class Session {
     const previous = index === undefined ? undefined : fields[index].valueKey;
     const unambiguous = this.state.snapshot.sources.filter(s => isMaster(s) && s.data.table === oldName).length === 1
       && (index === undefined || fields.filter(f => sameKey(f.valueKey, previous)).length === 1);
+    // Keep the original binding until a referenced key/definition has a unique replacement.
+    // Unreferenced duplicates remain editable and are reported by validation.
+    if (
+      index !== undefined &&
+      unambiguous &&
+      !sameKey(previous, key) &&
+      fields.some((f, i) => i !== index && sameKey(f.valueKey, key)) &&
+      masterUsages(this.state.snapshot, oldName).some((u) => sameKey(u.key, previous))
+    ) {
+      throw new Error(
+        `参照中のキー「${String(previous)}」は既存のキー「${String(key)}」と重複するため変更できません。別のキーを指定してください。`,
+      );
+    }
+    if (
+      index === undefined &&
+      unambiguous &&
+      name !== oldName &&
+      this.state.snapshot.sources.some(
+        (s) => s.id !== id && isMaster(s) && s.data.table === name,
+      ) &&
+      masterUsages(this.state.snapshot, oldName).length > 0
+    ) {
+      throw new Error(
+        `参照中のマスター値「${oldName}」は既存の定義名「${name}」と重複するため変更できません。別の名前を指定してください。`,
+      );
+    }
     this.change("マスター値を変更", snapshot => ({
       ...snapshot,
       sources: snapshot.sources.map(s => {
@@ -708,7 +681,8 @@ export class Session {
           let data = setIn(s.data, path, index === undefined ? name : key);
           if (index !== undefined && typeof previous === "string" && /^Value\d+$/.test(previous)
               && fields[index].name === previous && typeof key === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(key)
-              && !fields.some(f => f.name === key) && !Object.hasOwn(data.records?.[0] ?? {}, key)) {
+              && !fields.some(f => f.name === key) && isObject(data.records?.[0])
+              && Object.hasOwn(data.records[0], previous) && !Object.hasOwn(data.records[0], key)) {
             data = setIn(data, ["fields", index, "name"], key);
             const row = { ...data.records[0], [key]: data.records[0][previous] };
             delete row[previous];
@@ -729,19 +703,22 @@ export class Session {
     const old = source.data?.[key];
     if (!source.data || source.syntaxError)
       throw new Error("ソースの形式を先に修正してください。");
+    const unique = typeof old === "string" && this.state.snapshot.sources.filter(
+      (s) => s.data?.kind === source.data.kind && s.data[key] === old,
+    ).length === 1;
     this.change("定義名を変更", (s) => ({
       ...s,
       sources: s.sources.map((f) => {
         let data = f.data;
         if (
           key === "table" &&
-          (f.id === id || (!isMaster(f) && typeof old === "string" && data?.table === old))
+          (f.id === id || (unique && source.data.kind === "schema" && data?.kind === "data" && data.table === old))
         )
           data = { ...data, table: name };
         if (key === "name") {
           if (f.id === id) data = { ...data, name };
           const fields = fieldsOf(f);
-          if (fields.some((f) => f.type === old))
+          if (unique && fields.some((f) => f.type === old))
             data = setIn(
               data,
               data.custom ? ["custom", "fields"] : ["fields"],
@@ -750,7 +727,7 @@ export class Session {
         }
         if (
           key === "table" &&
-          typeof old === "string" &&
+          unique && source.data.kind === "schema" &&
           Array.isArray(data?.references) &&
           data.references.some((r: any) => r?.target?.table === old)
         )
@@ -802,6 +779,16 @@ export class Session {
     if (!ids) return changed;
     const result = new Map(this.state.saved);
     ids.forEach((id) => { result.delete(id); result.delete(`display:${id}`); });
+    // The replacement owns the deleted file's path, including its old sidecar.
+    // A moved but still live file must instead participate in Save All.
+    const live = new Set(this.state.snapshot.sources.map((s) => s.id));
+    const paths = new Set(changed.map((f) => f.path));
+    for (const [id, base] of this.savedSources) {
+      if (!live.has(id) && paths.has(base.path)) {
+        result.delete(id);
+        result.delete(`display:${id}`);
+      }
+    }
     changed.forEach((file) => result.set(file.id, file));
     return [...result.values()];
   }
@@ -827,7 +814,10 @@ export class Session {
     const sources = ids
       ? new Map(this.savedSources)
       : new Map<string, Source>();
-    ids?.forEach((id) => sources.delete(id));
+    if (ids) {
+      const savedIds = new Set(result.files.map((file) => file.id));
+      for (const id of sources.keys()) if (!savedIds.has(id)) sources.delete(id);
+    }
     captured.sources
       .filter((s) => !ids || ids.includes(s.id))
       .forEach((s) => sources.set(s.id, s));

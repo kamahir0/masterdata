@@ -21,7 +21,7 @@ export function CloseFileDialog({
       title="ファイルの変更を保存しますか？"
       onCancel={cancel}
       closable={!busy}
-      maskClosable={false}
+      mask={{ closable: false }}
       keyboard={!busy}
       footer={
         <Space>

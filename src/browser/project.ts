@@ -234,7 +234,9 @@ async function rollback(root: Directory, journal: Journal) {
   for (const op of journal.files) {
     const value = await read(root, op.path);
     if (value !== op.before && value !== op.after)
-      throw new Error(`外部変更を保護しました: ${op.path}`);
+      throw new Error(
+        `外部変更を保護しました: ${op.path}（外部で変更された内容を退避し、保存前の内容へ戻してから再試行してください）`,
+      );
   }
   for (const op of journal.folders
     .filter((f) => f.before)
@@ -244,7 +246,9 @@ async function rollback(root: Directory, journal: Journal) {
     const value = await read(root, op.path);
     if (value === op.before) continue;
     if (value !== op.after)
-      throw new Error(`復旧中の外部変更を保護しました: ${op.path}`);
+      throw new Error(
+        `復旧中の外部変更を保護しました: ${op.path}（外部変更を退避してから再試行してください）`,
+      );
     await write(root, op.path, op.before);
   }
   for (const op of journal.folders

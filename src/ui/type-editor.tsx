@@ -16,7 +16,7 @@ import {
   UpOutlined,
   DownOutlined,
 } from "@ant-design/icons";
-import { type Source, type Snapshot, typeKind } from "../core/types";
+import { type Source, type Snapshot, isObject, typeKind } from "../core/types";
 import { session } from "../core/session";
 import { Entry, parseInput } from "./inputs";
 import { identity } from "../core/identity";
@@ -36,9 +36,11 @@ export function TypeEditor({
   snapshot: Snapshot;
 }) {
   const kind = typeKind(source);
-  const definition = kind ? source.data[kind] : {};
-  const members = Array.isArray(definition.members) ? definition.members : [];
-  const locked = (member: any) => kind === "flags" && member.name === "None";
+  const definition = kind && isObject(source.data?.[kind]) ? source.data[kind] : {};
+  const members = Array.isArray(definition.members)
+    ? definition.members.filter(isObject)
+    : [];
+  const locked = (member: any) => kind === "flags" && member?.name === "None";
   const minimum = members.some(locked) ? 1 : 0;
   const setMembers = (next: any[], label = "候補を編集") =>
     session.update(source.id, [kind!, "members"], next, label);

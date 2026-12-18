@@ -5,7 +5,7 @@ import { useEditing } from "./editing";
 import { SearchSelect } from "./search-select";
 import { Button, Card, Select, Space, Switch, Typography } from "antd";
 import { PlusOutlined } from "@ant-design/icons";
-import { type Snapshot, type Source, fieldsOf, tables } from "../core/types";
+import { type Snapshot, type Source, fieldsOf, isObject, tables } from "../core/types";
 import { session } from "../core/session";
 import { Entry } from "./inputs";
 import {
@@ -28,11 +28,11 @@ export function Relationships({
     value: f.name,
     label: `${f.name} · ${f.type}`,
   }));
-  const references: any[] = Array.isArray(source.data.references)
-    ? source.data.references
+  const references: any[] = Array.isArray(source.data?.references)
+    ? source.data.references.filter(isObject)
     : [];
-  const secondary: any[] = Array.isArray(source.data.secondaryKeys)
-    ? source.data.secondaryKeys
+  const secondary: any[] = Array.isArray(source.data?.secondaryKeys)
+    ? source.data.secondaryKeys.filter(isObject)
     : [];
   const setRefs = (next: any[]) =>
     session.update(source.id, ["references"], next, "参照を編集");
@@ -57,7 +57,11 @@ export function Relationships({
           showSearch
           optionFilterProp="label"
           style={{ width: "100%" }}
-          value={source.data.primaryKey?.fields ?? []}
+          value={
+            Array.isArray(source.data?.primaryKey?.fields)
+              ? source.data.primaryKey.fields
+              : []
+          }
           options={fields}
           onChange={(v) =>
             session.update(
@@ -119,7 +123,7 @@ export function Relationships({
                   mode="multiple"
                   showSearch
                   optionFilterProp="label"
-                  value={key.fields}
+                  value={Array.isArray(key.fields) ? key.fields : []}
                   options={fields}
                   onChange={(fields) =>
                     session.update(
@@ -207,7 +211,7 @@ export function Relationships({
                   mode="multiple"
                   placeholder="この表の項目"
                   options={fields}
-                  value={ref.fields}
+                  value={Array.isArray(ref.fields) ? ref.fields : []}
                   onChange={(v) =>
                     session.update(source.id, ["references", i, "fields"], v)
                   }
@@ -221,7 +225,7 @@ export function Relationships({
                     value: t.name,
                     label: t.name,
                   }))}
-                  value={ref.target.table || undefined}
+                  value={ref.target?.table || undefined}
                   onChange={(v) =>
                     session.update(source.id, ["references", i, "target"], {
                       table: v,
@@ -234,10 +238,10 @@ export function Relationships({
                   mode="multiple"
                   placeholder="参照先のキー項目"
                   options={(
-                    tables(snapshot).find((t) => t.name === ref.target.table)
+                    tables(snapshot).find((t) => t.name === ref.target?.table)
                       ?.fields ?? []
                   ).map((f) => ({ value: f.name, label: f.name }))}
-                  value={ref.target.fields}
+                  value={Array.isArray(ref.target?.fields) ? ref.target.fields : []}
                   onChange={(v) =>
                     session.update(
                       source.id,

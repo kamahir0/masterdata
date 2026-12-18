@@ -1,4 +1,5 @@
 import {
+  isMaster,
   masterCellText,
   masterItemLookup,
   masterItems,
@@ -56,7 +57,7 @@ import {
   isObject,
   list,
 } from "../core/types";
-import { identity } from "../core/identity";
+import { identity, withIdentity } from "../core/identity";
 import { displayModel } from "../core/display-model";
 import { displayDocumentProblem } from "../core/display-definitions";
 import { GridBodyCell, useGridDisplay } from "./display-grid";
@@ -104,15 +105,45 @@ export function GridEditor({
   problems: Problem[];
   editDisplay: (schemaId: string) => void;
   onOpen: (cursor: Cursor) => void;
-  navigate: (source: string) => void;
+  navigate: (source: string, row?: number, field?: string) => void;
   profile: string;
   findRef: React.RefObject<any>;
   jump?: { source: string; path: (string | number)[]; nonce: number };
 }) {
-  const table =
-    tables(snapshot).find((t) => t.source.id === source.id) ??
-    tables(snapshot).find((t) => t.name === source.data?.table);
-  const model = useMemo(() => displayModel(table, snapshot), [table, snapshot]);
+  const table = useMemo(
+    () =>
+      tables(snapshot).find((t) => t.source.id === source.id) ??
+      tables(snapshot).find((t) => t.name === source.data?.table),
+    [snapshot, source.id, source.data?.table],
+  );
+  const displayCache = useRef<{
+    tableId?: string;
+    sources: Source[];
+    masters: Source[];
+    model: ReturnType<typeof displayModel>;
+  }>({ sources: [], masters: [], model: undefined });
+  const model = useMemo(() => {
+    const masters = snapshot.sources.filter(isMaster);
+    const tableSources = table?.sources ?? [];
+    const prev = displayCache.current;
+    if (
+      prev.tableId === table?.source.id &&
+      prev.sources.length === tableSources.length &&
+      prev.sources.every((s, i) => s === tableSources[i]) &&
+      prev.masters.length === masters.length &&
+      prev.masters.every((s, i) => s === masters[i])
+    ) {
+      return prev.model;
+    }
+    const next = displayModel(table, snapshot);
+    displayCache.current = {
+      tableId: table?.source.id,
+      sources: tableSources,
+      masters,
+      model: next,
+    };
+    return next;
+  }, [table, snapshot]);
   const display = useGridDisplay(model?.input);
   const columnCount =
     (table?.fields.length ?? 0) + (model?.functions.length ?? 0);
@@ -268,8 +299,75 @@ export function GridEditor({
     },
   );
   useEffect(() => {
+    const visible = new Set(rows.map((r) => r.key));
+    setRowKeys((old) =>
+      old.every((k) => visible.has(String(k)))
+        ? old
+        : old.filter((k) => visible.has(String(k))),
+    );
+    setCell((old) => {
+      if (!old) return old;
+      if (!rows.length) return null;
+      if (old.row < rows.length && old.anchorRow < rows.length) return old;
+      const max = rows.length - 1;
+      return {
+        row: Math.min(old.row, max),
+        col: old.col,
+        anchorRow: Math.min(old.anchorRow, max),
+        anchorCol: old.anchorCol,
+      };
+    });
+  }, [rows]);
+  const dataColumnWidths = useMemo(() => {
+    if (!table) return [];
+    const refSet = new Set(
+      list(table.source.data.references)
+        .filter(
+          (r: any) => r?.fields?.length === 1 && r?.target?.fields?.length === 1,
+        )
+        .map((r: any) => r.fields[0]),
+    );
+    return [
+      ...table.fields.map((field) =>
+        field.array ||
+        field.nullable ||
+        refSet.has(field.name) ||
+        field.type === "string"
+          ? 230
+          : 185,
+      ),
+      ...(model?.functions ?? []).map(() => 185),
+    ];
+  }, [table, model?.functions]);
+  const scrollCellIntoView = (rowIndex: number, colIndex: number) => {
+    tableRef.current?.scrollTo({ index: rowIndex });
+    const header =
+      viewport.current?.querySelector<HTMLElement>(".ant-table-header");
+    if (!header || colIndex < 0 || colIndex >= dataColumnWidths.length) return;
+    let colLeft = 0;
+    for (let i = 0; i < colIndex; i++) colLeft += dataColumnWidths[i];
+    const colRight = colLeft + dataColumnWidths[colIndex];
+    const headerBox = header.getBoundingClientRect();
+    const shadow = header.querySelector<HTMLElement>(
+      ".ant-table-cell-fix-start-shadow",
+    );
+    const fixedWidth = shadow
+      ? Math.max(0, shadow.getBoundingClientRect().right - headerBox.left)
+      : 0;
+    const visibleWidth = Math.max(0, header.clientWidth - fixedWidth);
+    let nextLeft = header.scrollLeft;
+    if (colLeft < nextLeft) nextLeft = colLeft;
+    else if (visibleWidth > 0 && colRight > nextLeft + visibleWidth)
+      nextLeft = Math.max(0, colRight - visibleWidth);
+    if (nextLeft !== header.scrollLeft) {
+      header.scrollLeft = nextLeft;
+      tableRef.current?.scrollTo({ left: nextLeft });
+    }
+  };
+  useEffect(() => {
     // A diagnostic jump is a command, not a constraint on every later search.
-    if (!jump || handledJump.current === jump.nonce) return;
+    if (!jump || handledJump.current === jump.nonce || jump.path[0] !== "records")
+      return;
     const i = rows.findIndex(
       (r) => r.source.id === jump.source && r.index === jump.path[1],
     );
@@ -282,12 +380,20 @@ export function GridEditor({
       setChosen("all");
       return;
     }
+    const targetField =
+      typeof jump.path[2] === "string"
+        ? jump.path[2]
+        : table?.source.data?.primaryKey?.fields?.[0];
     const col = Math.max(
       0,
-      table?.fields.findIndex((f) => f.name === jump.path[2]) ?? 0,
+      table?.fields.findIndex((f) => f.name === targetField) ?? 0,
     );
+    setRowKeys([]);
     setCell({ row: i, col, anchorRow: i, anchorCol: col });
-    tableRef.current?.scrollTo({ index: i });
+    scrollCellIntoView(i, col);
+    viewport.current
+      ?.closest<HTMLElement>(".grid-editor")
+      ?.focus({ preventScroll: true });
     handledJump.current = jump.nonce;
   }, [jump?.nonce, rows.length, chosen, deferred]);
   usePointerSort(viewport, (group, from, to) => {
@@ -319,7 +425,12 @@ export function GridEditor({
   const update = (row: Row, field: Field, value: any) =>
     session.update(row.source.id, ["records", row.index, field.name], value);
   const removeRows = () => {
-    const targets = new Set(rowKeys);
+    const visible = new Set(rows.map((r) => r.key));
+    const targets = new Set(rowKeys.filter((k) => visible.has(String(k))));
+    if (!targets.size) {
+      setRowKeys([]);
+      return;
+    }
     editing.run(
       () =>
         session.change("レコードを削除", (s) => ({
@@ -402,15 +513,38 @@ export function GridEditor({
     next.splice(to, 0, next.splice(from, 1)[0]);
     session.update(table.source.id, ["fields"], next, "列を並べ替え");
   };
-  const knownTags = [
-    ...new Set(
-      snapshot.sources.flatMap((s) =>
-        Array.isArray(s.data?.records)
-          ? s.data.records.flatMap((r: any) => r?.$tags ?? [])
-          : [],
-      ),
-    ),
-  ].map((value) => ({ value: String(value), label: String(value) }));
+  const knownTags = useMemo(
+    () =>
+      [
+        ...new Set(
+          snapshot.sources.flatMap((s) =>
+            Array.isArray(s.data?.records)
+              ? s.data.records.flatMap((r: any) => r?.$tags ?? [])
+              : [],
+          ),
+        ),
+      ].map((value) => ({ value: String(value), label: String(value) })),
+    [snapshot.sources],
+  );
+  const problemIndex = useMemo(() => {
+    const byCell = new Map<string, Problem[]>();
+    const byRow = new Map<string, Problem[]>();
+    for (const p of problems) {
+      if (p.path[0] !== "records" || typeof p.path[1] !== "number") continue;
+      if (p.path.length < 3) {
+        const key = `${p.source}:${p.path[1]}`;
+        const list = byRow.get(key);
+        if (list) list.push(p);
+        else byRow.set(key, [p]);
+      } else {
+        const key = `${p.source}:${p.path[1]}:${String(p.path[2])}`;
+        const list = byCell.get(key);
+        if (list) list.push(p);
+        else byCell.set(key, [p]);
+      }
+    }
+    return { byCell, byRow };
+  }, [problems]);
   const metaCell = (row: Row) => ({
     className: "row-meta",
     onClick: (event: React.MouseEvent) => {
@@ -486,6 +620,7 @@ export function GridEditor({
         if (e.shiftKey && cell && (cell.row !== i || cell.col !== col)) {
           e.preventDefault();
           e.stopPropagation();
+          setRowKeys([]);
           setCell({
             row: i,
             col,
@@ -494,16 +629,27 @@ export function GridEditor({
           });
         }
       },
-      onClick: (e: React.MouseEvent) =>
+      onClick: (e: React.MouseEvent) => {
+        setRowKeys([]);
         setCell((old) => ({
           row: i,
           col,
           anchorRow: e.shiftKey && old ? old.anchorRow : i,
           anchorCol: e.shiftKey && old ? old.anchorCol : col,
-        })),
+        }));
+      },
     };
   };
-  const availableItems = masterItems(snapshot);
+  const availableItems = useMemo(() => masterItems(snapshot), [snapshot]);
+  const referenceOptionsByField = useMemo(() => {
+    if (!table) return new Map<string, ReturnType<typeof recordOptions>>();
+    return new Map(
+      table.fields.map((field) => [
+        field.name,
+        recordOptions(snapshot, table.source, field),
+      ]),
+    );
+  }, [snapshot, table]);
   const columns: ColumnsType<Row> = [
     {
       key: "grip",
@@ -634,7 +780,7 @@ export function GridEditor({
           r.fields[0] === field.name &&
           r.target?.fields?.length === 1,
       );
-      const referenceOptions = recordOptions(snapshot, table.source, field);
+      const referenceOptions = referenceOptionsByField.get(field.name);
       const candidates = availableItems.filter(x => sameShape(x.field, field));
       return {
         key: identity(field),
@@ -781,22 +927,27 @@ export function GridEditor({
             "data-sort-key": identity(field),
             "data-sort-anchor": "",
           }) as any,
-        onCell: (row: Row, rowIndex?: number) =>
-          cellProps(
+        onCell: (row: Row, rowIndex?: number) => {
+          const cellIssues = problemIndex.byCell.get(
+            `${row.source.id}:${row.index}:${field.name}`,
+          );
+          const rowIssues = problemIndex.byRow.get(
+            `${row.source.id}:${row.index}`,
+          );
+          const issues =
+            cellIssues && rowIssues
+              ? [...rowIssues, ...cellIssues]
+              : (cellIssues ?? rowIssues ?? []);
+          return cellProps(
             row,
             rowIndex,
             col,
             identity(field),
             false,
             !!pk,
-            problems.filter(
-              (p) =>
-                p.source === row.source.id &&
-                p.path[0] === "records" &&
-                p.path[1] === row.index &&
-                (p.path[2] === field.name || p.path.length < 3),
-            ),
-          ),
+            issues,
+          );
+        },
         render: (_: unknown, row: Row) => (
           <MasterReferenceCell
             candidates={candidates}
@@ -815,7 +966,7 @@ export function GridEditor({
             }
             reference={referenceOptions}
             navigate={(option) => {
-              navigate(option.source);
+              navigate(option.source, option.index);
             }}
           />
         ),
@@ -987,26 +1138,44 @@ export function GridEditor({
           });
           added.push(allocate());
         }
+        const patches = new Map<string, Map<number, [string, any][]>>();
+        cells.forEach((values, i) =>
+          values.forEach((value, j) => {
+            const row = targets[anchor.row + i];
+            const field = table.fields[anchor.col + j];
+            if (!field) return;
+            let byRow = patches.get(row.source);
+            if (!byRow) patches.set(row.source, (byRow = new Map()));
+            let entries = byRow.get(row.index);
+            if (!entries) byRow.set(row.index, (entries = []));
+            entries.push([
+              field.name,
+              rich ? value : parseCell(snapshot, field, value),
+            ]);
+          }),
+        );
         return {
           ...snapshot,
           sources: snapshot.sources.map((s) => {
-            let data =
-              s.id === source.id && added.length
-                ? { ...s.data, records: [...original, ...added] }
-                : s.data;
-            cells.forEach((values, i) =>
-              values.forEach((value, j) => {
-                const row = targets[anchor.row + i];
-                const field = table.fields[anchor.col + j];
-                if (field && row.source === s.id)
-                  data = setIn(
-                    data,
-                    ["records", row.index, field.name],
-                    rich ? value : parseCell(snapshot, field, value),
-                  );
-              }),
-            );
-            return data === s.data ? s : { ...s, data };
+            const byRow = patches.get(s.id);
+            const append = s.id === source.id && added.length > 0;
+            if (!byRow && !append) return s;
+            const records = append
+              ? [...original, ...added]
+              : Array.isArray(s.data?.records)
+                ? [...s.data.records]
+                : [];
+            if (byRow) {
+              for (const [rowIndex, entries] of byRow) {
+                const current = records[rowIndex];
+                const next = isObject(current) ? { ...current } : {};
+                for (const [name, val] of entries) next[name] = val;
+                records[rowIndex] = isObject(current)
+                  ? withIdentity(current, next)
+                  : next;
+              }
+            }
+            return { ...s, raw: undefined, data: { ...s.data, records } };
           }),
         };
       });
@@ -1038,42 +1207,63 @@ export function GridEditor({
           });
           return;
         }
-        if (e.key === "Delete" && cell && !rowKeys.length) {
+        if (e.key === "Backspace") {
+          // Prevent WebKit/browser back-navigation when Backspace is pressed on the grid.
+          e.preventDefault();
+        }
+        if (
+          (e.key === "Delete" || e.key === "Backspace") &&
+          cell &&
+          !rowKeys.length
+        ) {
           e.preventDefault();
           if (Math.min(cell.col, cell.anchorCol) >= table.fields.length) return;
-          session.change("セルをクリア", (s) => ({
-            ...s,
-            sources: s.sources.map((source) => {
-              let data = source.data;
-              for (
-                let i = Math.min(cell.row, cell.anchorRow);
-                i <= Math.max(cell.row, cell.anchorRow);
-                i++
-              )
-                for (
-                  let j = Math.min(cell.col, cell.anchorCol);
-                  j <= Math.max(cell.col, cell.anchorCol);
-                  j++
-                ) {
-                  const row = rows[i],
-                    field = table.fields[j];
-                  if (row?.source.id === source.id && field)
-                    data = setIn(
-                      data,
-                      ["records", row.index, field.name],
-                      defaultValue(s, field),
-                    );
+          session.change("セルをクリア", (s) => {
+            const patches = new Map<string, Map<number, [string, any][]>>();
+            const firstRow = Math.min(cell.row, cell.anchorRow);
+            const lastRow = Math.max(cell.row, cell.anchorRow);
+            const firstCol = Math.min(cell.col, cell.anchorCol);
+            const lastCol = Math.max(cell.col, cell.anchorCol);
+            const defaults = new Map<string, any>();
+            for (let j = firstCol; j <= lastCol; j++) {
+              const field = table.fields[j];
+              if (field) defaults.set(field.name, defaultValue(s, field));
+            }
+            for (let i = firstRow; i <= lastRow; i++) {
+              const row = rows[i];
+              if (!row) continue;
+              let byRow = patches.get(row.source.id);
+              if (!byRow) patches.set(row.source.id, (byRow = new Map()));
+              let entries = byRow.get(row.index);
+              if (!entries) byRow.set(row.index, (entries = []));
+              for (const [name, val] of defaults)
+                entries.push([name, structuredClone(val)]);
+            }
+            return {
+              ...s,
+              sources: s.sources.map((src) => {
+                const byRow = patches.get(src.id);
+                if (!byRow || !Array.isArray(src.data?.records)) return src;
+                const records = [...src.data.records];
+                for (const [rowIndex, entries] of byRow) {
+                  const current = records[rowIndex];
+                  const next = isObject(current) ? { ...current } : {};
+                  for (const [name, val] of entries) next[name] = val;
+                  records[rowIndex] = isObject(current)
+                    ? withIdentity(current, next)
+                    : next;
                 }
-              return data === source.data ? source : { ...source, data };
-            }),
-          }));
+                return { ...src, raw: undefined, data: { ...src.data, records } };
+              }),
+            };
+          });
           return;
         }
         if (e.key === "Escape") {
           setRowKeys([]);
           setCell(null);
         }
-        if (e.key === "Delete" && rowKeys.length) {
+        if ((e.key === "Delete" || e.key === "Backspace") && rowKeys.length) {
           e.preventDefault();
           removeRows();
         }
@@ -1112,7 +1302,7 @@ export function GridEditor({
           const col =
             e.key === "Home" ? 0 : e.key === "End" ? columnCount - 1 : cell.col;
           setCell({ row, col, anchorRow: row, anchorCol: col });
-          tableRef.current?.scrollTo({ index: row });
+          scrollCellIntoView(row, col);
           return;
         }
         if (
@@ -1142,7 +1332,7 @@ export function GridEditor({
             anchorRow: e.shiftKey ? cell.anchorRow : row,
             anchorCol: e.shiftKey ? cell.anchorCol : col,
           });
-          tableRef.current?.scrollTo({ index: row });
+          scrollCellIntoView(row, col);
         }
       }}
       tabIndex={0}

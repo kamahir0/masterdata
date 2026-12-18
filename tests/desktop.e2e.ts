@@ -4223,3 +4223,127 @@ test("マスター値の一覧で追加・移動・検索・診断ジャンプ�
   await selectSource("announcement");
   await expect(page.getByRole("button",{name:"Limits / 1（参照エラー）"})).toBeVisible();
 });
+
+test("検索で隠れた選択行がDelete・Backspaceで削除されない", async () => {
+  await selectSource("announcement");
+  await page.locator(".row-number", { hasText: /^1$/ }).click();
+  await expect(page.getByRole("button", { name: "1件を削除" })).toBeVisible();
+  const search = page.getByRole("textbox", { name: "表を検索" });
+  await search.fill("収穫祭");
+  await expect(page.locator(".data-grid .ant-table-row")).toHaveCount(1);
+  // 隠れた行の選択は解除され、見えているセルをクリックして Delete / Backspace しても ID 1 は消えない
+  await page.locator(".data-cell").nth(1).click();
+  await page.locator(".grid-editor").focus();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Backspace");
+  await search.fill("");
+  await saveAll();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records.map((r: any) => Number(r.id))).toEqual([1, 2, 3]);
+});
+
+test("large virtual grid retains uncommitted input across offscreen scroll and follows End horizontally", async () => {
+  await selectSource("announcement");
+  const firstMessage = page.getByLabel("message 行1", { exact: true });
+  await firstMessage.click();
+  await firstMessage.fill("スクロール後も残る編集");
+  const holder = page.locator(".ant-table-tbody-virtual-holder");
+  await holder.evaluate((el) => {
+    el.scrollTop = 6000;
+  });
+  await expect(page.getByLabel("message 行1", { exact: true })).toHaveCount(0);
+  await saveAll();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records[0].message).toBe("スクロール後も残る編集");
+
+  // 水平方向のキーボード移動（End）にヘッダー・本体スクロールが追従する
+  await holder.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await page.locator(".data-cell").first().click();
+  await page.locator(".grid-editor").focus();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() =>
+      page.locator(".ant-table-header").evaluate((el) => el.scrollLeft),
+    )
+    .toBeGreaterThan(1000);
+});
+
+test("参照中マスター値のキー重複変更は誤統合を防ぎ、参照ジャンプとExplorer複数選択が機能する", async () => {
+  // マスター値 Limits を作成し 2 項目を announcement の 2 行から参照
+  await page.getByRole("button", { name: "新しい項目", exact: true }).click();
+  await page.getByRole("menuitem", { name: /新しいマスター値$/ }).click();
+  const filename = page.getByLabel("項目の名前", { exact: true });
+  await filename.fill("Limits");
+  await filename.press("Enter");
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  await page.getByLabel("値のキー", { exact: true }).first().fill("1");
+  await page.getByLabel("値のキー", { exact: true }).first().press("Enter");
+  await page.getByLabel("Value1の値", { exact: true }).fill("通常の案内");
+  await page.getByLabel("Value1の値", { exact: true }).press("Enter");
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  await page.getByLabel("値のキー", { exact: true }).nth(1).fill("2");
+  await page.getByLabel("値のキー", { exact: true }).nth(1).press("Enter");
+  await page.getByLabel("Value2の値", { exact: true }).fill("緊急の案内");
+  await page.getByLabel("Value2の値", { exact: true }).press("Enter");
+
+  await selectSource("announcement");
+  const refButtons = page.getByRole("button", { name: "マスター値を参照", exact: true });
+  await refButtons.nth(0).click();
+  await page.getByRole("combobox", { name: "参照するマスター値" }).click();
+  await page.getByText("Limits / 1 · Value1", { exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
+  await refButtons.first().click();
+  await page.getByRole("combobox", { name: "参照するマスター値" }).click();
+  await page.getByText("Limits / 2 · Value2", { exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
+
+  await selectSource("Limits");
+  const firstKey = page.getByLabel("値のキー", { exact: true }).first();
+  await firstKey.fill("2");
+  await firstKey.press("Enter");
+  await expect(page.getByText(/重複するため変更できません/)).toBeVisible();
+  await expect(firstKey).toHaveValue("1");
+  await firstKey.fill("3");
+  await firstKey.press("Enter");
+  await saveAll();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records.slice(0, 2).map((r: any) => r.message.$masterValue.key)).toEqual([3, 2]);
+  await expect(page.getByRole("button", { name: /0 件の問題/ })).toBeVisible();
+
+  // 参照先ジャンプが対象行（2行目以降）を選択状態にする
+  await selectSource("quest");
+  await page.getByRole("button", { name: "参照先へ移動" }).first().click();
+  await expect(page.locator(".file-tab[aria-selected='true']")).toContainText("common");
+  await expect(page.locator(".data-cell.selected-cell")).toHaveCount(1);
+
+  // Explorer で 2 ファイルを Cmd/Ctrl 複数選択しても解除されない
+  const tree = page.locator(".explorer");
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  await tree.locator('.tree-name[title="types"]').click();
+  await tree.locator('.tree-name[title="types/rarity.yaml"]').click();
+  await tree.locator('.tree-name[title="types/item-flags.yaml"]').click({ modifiers: [modifier] });
+  await expect(tree.locator(".ant-tree-node-selected")).toHaveCount(2);
+});
+
+test("モーダル表示中のTauriショートカットは背後セッションを変更しない", async () => {
+  await selectSource("announcement");
+  const msg = page.getByLabel("message 行1", { exact: true });
+  await msg.fill("モーダル前編集");
+  await msg.press("Enter");
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  await page.getByRole("button", { name: "関数列を追加", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.evaluate(() => (window as any).__command("undo"));
+  await page.evaluate(() => (window as any).__command("close-file"));
+  await page.getByRole("button", { name: /キャンセル|取\s*消/ }).click();
+  await page.getByRole("tab", { name: "データ", exact: true }).click();
+  await expect(page.getByLabel("message 行1", { exact: true })).toHaveValue("モーダル前編集");
+});

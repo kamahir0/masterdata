@@ -118,7 +118,7 @@ export function NestedEditor({
         </div>
       }
       placement="right"
-      width={470}
+      size={470}
       open={!!cursor && !!source}
       onClose={() => setCursor(null)}
       mask={false}

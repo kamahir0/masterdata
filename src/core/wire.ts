@@ -38,8 +38,12 @@ export function decode<T = any>(text: string): T {
     if (!path.length) data = restored;
     else {
       let parent = data;
-      for (const key of path.slice(0, -1)) parent = parent[key];
-      parent[path.at(-1)] = restored;
+      for (const [i, key] of path.entries()) {
+        if (parent === null || typeof parent !== "object" || !Object.hasOwn(parent, key))
+          throw new Error("不正な復元パスです。");
+        if (i === path.length - 1) parent[key] = restored;
+        else parent = parent[key];
+      }
     }
   }
   return data;

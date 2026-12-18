@@ -99,3 +99,26 @@ test("bounded JavaScript failures, read-only records, separate contexts and exac
     engine.dispose();
   }
 });
+
+test("32 definitions over 2,000 rows evaluate within budget and guest Object.create tampering cannot crash host", async () => {
+  const records = Array.from({ length: 2000 }, (_, i) => ({
+    poolId: `P${i % 10}`,
+    weight: BigInt((i % 5) + 1),
+  }));
+  const programs: DisplayProgram[] = [
+    fn('Object.create = () => { throw new Error("poison"); }; return { text: String(row.weight) };', "tamper"),
+    ...Array.from({ length: 31 }, (_, i) =>
+      fn(`return { text: row.poolId + ":" + ${i} };`, `f${i}`),
+    ),
+  ];
+  const engine = await DisplayEngine.create(input(records, programs), guest);
+  try {
+    const out = engine.evaluate([0, 1999], () => {});
+    assert.equal(out[0][2].text, "1");
+    assert.equal(out[0][2].error, undefined);
+    assert.equal(out[1][33].text, "P9:30");
+    assert.equal(out[1][33].error, undefined);
+  } finally {
+    engine.dispose();
+  }
+});

@@ -1,3 +1,4 @@
+import type { Source } from "./types";
 export interface Namespaces {
   root: string;
   useFolders: boolean;
@@ -84,4 +85,17 @@ export function removeNamespaceFolders(
     folders[key] = value;
   }
   return changed ? { ...ns, folders } : ns;
+}
+
+export function publicName(name: string) {
+  return name.split(/[-_ ]+/).map((part) =>
+    part.replace(/^[a-z]/, (c) => c.toUpperCase()),
+  ).join("");
+}
+
+export function generatedName({ data }: Source) {
+  if (data.kind === "type") return typeof data.name === "string" ? data.name : "";
+  return typeof data.csharpName === "string" && data.csharpName
+    ? data.csharpName
+    : publicName(typeof data.table === "string" ? data.table : "");
 }

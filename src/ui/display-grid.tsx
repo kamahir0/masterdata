@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type {
   CellDisplay,
   DisplayInput,
@@ -142,7 +142,12 @@ export class GridDisplay {
       this.worker?.terminate();
       this.ready = false;
       this.program = -1;
+      // Clear cached rows produced before the offending program was disabled
+      // so old and post-restart results never mix.
+      this.cache.clear();
+      this.units = 0;
       this.pending.forEach((row) => this.queue.add(row));
+      for (const row of this.listeners.keys()) this.queue.add(row);
       this.pending = [];
       this.start();
     }, ms);
@@ -259,9 +264,9 @@ function DisplayCell({
     () => display.read(row)?.[col],
   );
   // Retain only paint on this mounted cell. Text, diagnostics and copy stay revision-bound.
-  const [lastStyle, setLastStyle] = useState<CellDisplay["style"]>();
-  if (result && result.style !== lastStyle) setLastStyle(result.style);
-  const style = result ? result.style : lastStyle;
+  const lastStyle = useRef<CellDisplay["style"]>(undefined);
+  if (result) lastStyle.current = result.style;
+  const style = result ? result.style : lastStyle.current;
   const css: React.CSSProperties = {
     fontWeight:
       style?.bold === undefined ? undefined : style.bold ? "bold" : "normal",

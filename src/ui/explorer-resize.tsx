@@ -8,9 +8,13 @@ export function ExplorerResize({
   update: (width: number) => void;
 }) {
   const [dragging, setDragging] = useState(false);
-  const drag = useRef<{ x: number; width: number; pointer: number } | null>(
-    null,
-  );
+  const drag = useRef<{
+    x: number;
+    width: number;
+    current: number;
+    pointer: number;
+    pane: HTMLElement | null;
+  } | null>(null);
   const clamp = (width: number) =>
     Math.max(180, Math.min(480, innerWidth - 520, width));
   useEffect(
@@ -51,22 +55,33 @@ export function ExplorerResize({
         event.preventDefault();
         event.currentTarget.focus();
         event.currentTarget.setPointerCapture(event.pointerId);
+        const start = clamp(value);
+        const pane = event.currentTarget
+          .previousElementSibling as HTMLElement | null;
         drag.current = {
           x: event.clientX,
-          width: clamp(value),
+          width: start,
+          current: start,
           pointer: event.pointerId,
+          pane,
         };
         setDragging(true);
         document.documentElement.style.cursor = "col-resize";
       }}
       onPointerMove={(event) => {
-        if (drag.current?.pointer === event.pointerId)
-          update(clamp(drag.current.width + event.clientX - drag.current.x));
+        if (drag.current?.pointer !== event.pointerId) return;
+        const next = clamp(drag.current.width + event.clientX - drag.current.x);
+        drag.current.current = next;
+        if (drag.current.pane)
+          drag.current.pane.style.width = `min(${next}px, max(180px, calc(100vw - 520px)))`;
+        event.currentTarget.setAttribute("aria-valuenow", String(next));
       }}
       onLostPointerCapture={() => {
+        const committed = drag.current?.current;
         drag.current = null;
         setDragging(false);
         document.documentElement.style.removeProperty("cursor");
+        if (committed !== undefined && committed !== value) update(committed);
       }}
       onPointerUp={(event) => {
         if (event.currentTarget.hasPointerCapture(event.pointerId))

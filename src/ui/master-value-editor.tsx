@@ -109,7 +109,7 @@ export function MasterValueEditor({
 }: {
   source: Source;
   snapshot: Snapshot;
-  navigate: (id: string) => void;
+  navigate: (id: string, row?: number, field?: string) => void;
   onOpen: (cursor: Cursor) => void;
   problems: Problem[];
   jump?: Pick<Problem, "source" | "path"> & { nonce: number };
@@ -392,7 +392,7 @@ export function MasterValueEditor({
                     label={f.name + "の値"}
                     placeholder="値を入力"
                     reference={recordOptions(snapshot, source, f)}
-                    navigate={(option) => navigate(option.source)}
+                    navigate={(option) => navigate(option.source, option.index)}
                     onChange={(v) =>
                       session.update(source.id, ["records", 0, f.name], v)
                     }
@@ -496,6 +496,7 @@ export function MasterReferenceCell({
         trigger="click"
         open={open}
         onOpenChange={setOpen}
+        destroyOnHidden
         content={
           <div className="master-ref-popover">
             {linked && (

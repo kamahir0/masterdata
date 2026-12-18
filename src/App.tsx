@@ -1,6 +1,7 @@
 import React, {
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -256,7 +257,11 @@ function Workspace({
       { type: "module" },
     );
     worker.onmessage = ({ data }) => {
-      if (data.revision === newestRevision.current) {
+      const current = session.getState();
+      if (
+        data.token === (current.project?.token ?? "") &&
+        data.revision === newestRevision.current
+      ) {
         setProblems(data.problems);
         setValidating(false);
       }
@@ -265,25 +270,42 @@ function Workspace({
       setValidating(false);
       fail(event.message);
     };
+    const stripForValidation = (snap: typeof snapshot) => ({
+      ...snap,
+      sources: snap.sources.map(({ formatText: _ft, display: _disp, ...rest }) => rest),
+    });
+    let lastPosted = "";
+    const postCurrent = () => {
+      const state = session.getState();
+      if (!state.project) return;
+      const key = `${state.project.token}:${state.revision}`;
+      if (key === lastPosted) {
+        setValidating(false);
+        return;
+      }
+      lastPosted = key;
+      worker.postMessage({
+        token: state.project.token,
+        snapshot: stripForValidation(state.snapshot),
+        revision: state.revision,
+      });
+    };
     const unsubscribe = session.subscribe(() => {
       const state = session.getState();
+      if (!state.project) {
+        lastPosted = "";
+        setProblems([]);
+        setValidating(false);
+        return;
+      }
+      const key = `${state.project.token}:${state.revision}`;
+      if (key === lastPosted) return;
       setValidating(true);
       clearTimeout(timer);
-      timer = setTimeout(
-        () =>
-          worker.postMessage({
-            snapshot: state.snapshot,
-            revision: state.revision,
-          }),
-        180,
-      );
+      timer = setTimeout(postCurrent, 180);
     });
     let timer: ReturnType<typeof setTimeout>;
-    if (session.getState().project)
-      worker.postMessage({
-        snapshot: session.getState().snapshot,
-        revision: session.getState().revision,
-      });
+    if (session.getState().project) postCurrent();
     return () => {
       clearTimeout(timer);
       unsubscribe();
@@ -473,7 +495,7 @@ function Workspace({
       okButtonProps: windowClose ? { "aria-label": "保存" } : undefined,
       cancelText: "キャンセル",
       keyboard: true,
-      autoFocusButton: windowClose ? "cancel" : "ok",
+      focusable: { autoFocusButton: windowClose ? "cancel" : "ok" },
       onOk: async () => {
         try {
           await save(true);
@@ -544,19 +566,21 @@ function Workspace({
     setBuilding(true);
     setBuildOpen(true);
     setBuildError("");
+    const buildToken = current.project.token;
     try {
-      setBuildResult(
-        await window.desktop.build(
-          current.project.token,
-          current.snapshot,
-          Object.hasOwn(current.snapshot.config.profiles, profile)
-            ? profile
-            : "",
-          current.revision,
-        ),
+      const nextResult = await window.desktop.build(
+        buildToken,
+        current.snapshot,
+        Object.hasOwn(current.snapshot.config.profiles, profile)
+          ? profile
+          : "",
+        current.revision,
       );
+      if (session.getState().project?.token !== buildToken) return;
+      setBuildResult(nextResult);
       message.success("Buildが完了しました");
     } catch (error) {
+      if (session.getState().project?.token !== buildToken) return;
       setBuildError(error instanceof Error ? error.message : String(error));
     } finally {
       outputBusy.current = false;
@@ -566,6 +590,7 @@ function Workspace({
   async function publish() {
     if (browser || !project || !buildResult || outputBusy.current) return;
     outputBusy.current = true;
+    const publishToken = project.token;
     const publishedBuild = buildResult;
     setPublishing(true);
     setBuildOpen(true);
@@ -573,9 +598,10 @@ function Workspace({
     setBuildError("");
     try {
       const result = await window.desktop.publish(
-        project.token,
+        publishToken,
         session.getState().snapshot.config.publish,
       );
+      if (session.getState().project?.token !== publishToken) return;
       setPublishResult({
         message: result,
         revision: publishedBuild.revision,
@@ -583,6 +609,7 @@ function Workspace({
       });
       message.success({ content: result, duration: 7 });
     } catch (error) {
+      if (session.getState().project?.token !== publishToken) return;
       setBuildError(error instanceof Error ? error.message : String(error));
     } finally {
       outputBusy.current = false;
@@ -594,6 +621,28 @@ function Workspace({
   useEffect(
     () =>
       window.desktop?.onCommand((command) => {
+        if (command === "close") {
+          void actions.current.guarded(() => window.desktop.close(), true);
+          return;
+        }
+        if (command === "busy-close") {
+          message.info("保存・生成処理が完了するまでお待ちください。");
+          return;
+        }
+        // Native menu shortcuts must not mutate background tabs or undo history
+        // while a modal dialog (e.g. display script editor or confirm) is open.
+        // Note: .ant-modal-wrap is position:fixed so offsetParent is always null.
+        const hasOpenModal = Array.from(
+          document.querySelectorAll<HTMLElement>(".ant-modal-wrap"),
+        ).some((el) => {
+          const style = getComputedStyle(el);
+          return (
+            style.display !== "none" &&
+            style.visibility !== "hidden" &&
+            el.getBoundingClientRect().width > 0
+          );
+        });
+        if (hasOpenModal) return;
         if (command === "open") void actions.current.open();
         if (!browser && command === "new")
           void actions.current.guarded(() => setNewOpen(true));
@@ -617,17 +666,37 @@ function Workspace({
         }
         if (command === "find") find.current?.focus();
         if (command === "problems") setProblemsOpen((old) => !old);
-        if (command === "close")
-          void actions.current.guarded(() => window.desktop.close(), true);
-        if (command === "busy-close")
-          message.info("保存・生成処理が完了するまでお待ちください。");
       }),
     [],
   );
   const jumpTo = (problem: Pick<Problem, "source" | "path">) => {
     select(problem.source);
-    if (problem.path[0] === "records" || snapshot.sources.find(s => s.id === problem.source)?.data?.kind === "masterValue") setTab("data");
+    const target = session
+      .getState()
+      .snapshot.sources.find((s) => s.id === problem.source);
+    if (target?.syntaxError) setTab("source");
+    else if (target?.data?.kind === "masterValue")
+      setTab(problem.path[0] === "references" ? "relations" : "data");
+    else if (target?.data?.kind === "type") setTab("data");
+    else if (problem.path[0] === "fields") setTab("fields");
+    else if (
+      ["primaryKey", "secondaryKeys", "references"].includes(
+        String(problem.path[0]),
+      )
+    )
+      setTab("relations");
+    else if (problem.path[0] === "records") setTab("data");
     setJump({ source: problem.source, path: problem.path, nonce: Date.now() });
+  };
+  const navigateTo = (id: string, row?: number, field?: string) => {
+    if (row !== undefined) {
+      jumpTo({
+        source: id,
+        path: field ? ["records", row, field] : ["records", row],
+      });
+    } else {
+      select(id);
+    }
   };
   const title =
     source?.data?.kind === "type" ? source.data.name : source?.data?.table;
@@ -715,7 +784,10 @@ function Workspace({
               commitActive();
               session.undo();
             }}
-            onRedo={() => session.redo()}
+            onRedo={() => {
+              commitActive();
+              session.redo();
+            }}
             profile={profile}
             profiles={Object.keys(snapshot.config.profiles)}
             onProfileChange={setProfile}
@@ -822,7 +894,7 @@ function Workspace({
                         ) : source.data?.kind === "type" ? (
                           <TypeEditor source={source} snapshot={snapshot} />
                         ) : source.data?.kind === "masterValue" && tab !== "relations" ? (
-                          <MasterValueEditor problems={problems} jump={jump} findRef={find} navigate={select} snapshot={snapshot} source={source} onOpen={setCursor} />
+                          <MasterValueEditor problems={problems} jump={jump} findRef={find} navigate={navigateTo} snapshot={snapshot} source={source} onOpen={setCursor} />
                         ) : tab === "data" ? (
                           <GridEditor
                             key={source.id}
@@ -831,7 +903,7 @@ function Workspace({
                             problems={problems}
                             editDisplay={(schemaId) => { select(schemaId); setTab("fields"); }}
                             onOpen={setCursor}
-                            navigate={select}
+                            navigate={navigateTo}
                             profile={profile}
                             findRef={find}
                             jump={jump}
@@ -859,12 +931,21 @@ function Workspace({
                           />
                         )}
                       </EditorBoundary>
-                      <NestedEditor
-                        reduced={preferences.reduced}
-                        cursor={cursor}
-                        snapshot={snapshot}
-                        setCursor={setCursor}
-                      />
+                      <EditorBoundary
+                        key={`nested:${active}`}
+                        revision={revision}
+                        onSource={() => {
+                          setCursor(null);
+                          setTab("source");
+                        }}
+                      >
+                        <NestedEditor
+                          reduced={preferences.reduced}
+                          cursor={cursor}
+                          snapshot={snapshot}
+                          setCursor={setCursor}
+                        />
+                      </EditorBoundary>
                     </section>
                   </>
                 ) : (
@@ -1041,7 +1122,7 @@ function Workspace({
               <RocketOutlined /> Build / Publish
             </Space>
           }
-          width={570}
+          size={570}
           open={buildOpen}
           onClose={() => setBuildOpen(false)}
         >
@@ -1214,59 +1295,61 @@ export default function Root() {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     document.documentElement.dataset.reducedMotion = String(reduced);
   }, [dark, reduced, palette]);
+  const configTheme = useMemo(
+    () => ({
+      algorithm: dark ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
+      token: {
+        colorPrimary: palette.primary,
+        colorBgContainer: palette.surface,
+        colorBgElevated: palette.surface,
+        colorBgLayout: palette.bg,
+        colorBorder: palette.border,
+        colorText: palette.text,
+        colorTextSecondary: palette.muted,
+        colorTextDescription: palette.muted,
+        colorSplit: palette.line,
+        colorPrimaryText: palette.accent,
+        borderRadius: workbenchMetrics["radius-control"],
+        fontFamily:
+          '-apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif',
+        fontSize: 13,
+        // Keep AntD's wrapper topology stable. A permanent component-motion
+        // provider below disables lifecycle motion without remounting drafts.
+        // CSS duration overrides alone race popup placement in WebKit.
+        motion: true,
+        motionDurationFast: ".08s",
+        motionDurationMid: ".12s",
+        motionDurationSlow: ".16s",
+        motionEaseOut: easeOutExpoCss,
+        motionEaseInOut: easeOutExpoCss,
+      },
+      components: {
+        Table: { cellPaddingBlockSM: 5, cellPaddingInlineSM: 8 },
+        Tabs: {
+          itemSelectedColor: palette.accent,
+          itemHoverColor: palette.accent,
+          inkBarColor: palette.accent,
+        },
+        Radio: {
+          colorPrimary: palette.accent,
+          colorPrimaryHover: palette.accent,
+        },
+        Button: {
+          defaultShadow: "none",
+          primaryShadow: "none",
+        },
+        Tree: {
+          titleHeight: 28,
+          indentSize: 16,
+          nodeSelectedBg: palette.selected,
+          motionDurationSlow: ".1s",
+        },
+      },
+    }),
+    [dark, palette],
+  );
   return (
-    <ConfigProvider
-      locale={jaJP}
-      theme={{
-        algorithm: dark ? antTheme.darkAlgorithm : antTheme.defaultAlgorithm,
-        token: {
-          colorPrimary: palette.primary,
-          colorBgContainer: palette.surface,
-          colorBgElevated: palette.surface,
-          colorBgLayout: palette.bg,
-          colorBorder: palette.border,
-          colorText: palette.text,
-          colorTextSecondary: palette.muted,
-          colorSplit: palette.line,
-          colorPrimaryText: palette.accent,
-          borderRadius: workbenchMetrics["radius-control"],
-          fontFamily:
-            '-apple-system, BlinkMacSystemFont, "Hiragino Sans", "Noto Sans JP", sans-serif',
-          fontSize: 13,
-          // Keep AntD's wrapper topology stable. A permanent component-motion
-          // provider below disables lifecycle motion without remounting drafts.
-          // CSS duration overrides alone race popup placement in WebKit.
-          motion: true,
-          motionDurationFast: ".08s",
-          motionDurationMid: ".12s",
-          motionDurationSlow: ".16s",
-          motionEaseOut: easeOutExpoCss,
-          motionEaseInOut: easeOutExpoCss,
-        },
-        components: {
-          Table: { cellPaddingBlockSM: 5, cellPaddingInlineSM: 8 },
-          Tabs: {
-            itemSelectedColor: palette.accent,
-            itemHoverColor: palette.accent,
-            inkBarColor: palette.accent,
-          },
-          Radio: {
-            colorPrimary: palette.accent,
-            colorPrimaryHover: palette.accent,
-          },
-          Button: {
-            defaultShadow: "none",
-            primaryShadow: "none",
-          },
-          Tree: {
-            titleHeight: 28,
-            indentSize: 16,
-            nodeSelectedBg: palette.selected,
-            motionDurationSlow: ".1s",
-          },
-        },
-      }}
-    >
+    <ConfigProvider locale={jaJP} theme={configTheme}>
       <ComponentMotionProvider motion={!reduced}>
         <MotionConfig reducedMotion={reduced ? "always" : "user"}>
           <AntApp>

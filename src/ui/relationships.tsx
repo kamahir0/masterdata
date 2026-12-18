@@ -13,13 +13,17 @@ import {
   effectiveNamespace,
   sourceFolder,
 } from "../core/namespaces";
+import { isMaster, masterUsages } from "../core/master-values";
 export function Relationships({
   source,
   snapshot,
+  onUsage,
 }: {
   source: Source;
   snapshot: Snapshot;
+  onUsage: (source: string, row: number, column: string) => void;
 }) {
+  const usages = isMaster(source) ? masterUsages(snapshot, source.data.table) : [];
   const fields = fieldsOf(source).map((f) => ({
     value: f.name,
     label: `${f.name} · ${f.type}`,
@@ -42,6 +46,7 @@ export function Relationships({
   });
   return (
     <div className="relationships editor-scroll">
+      {source.data.kind !== "masterValue" && <>
       <Card title="主キー" size="small">
         <Typography.Paragraph type="secondary">
           レコードを識別する、重複しない項目の組み合わせです。
@@ -149,6 +154,7 @@ export function Relationships({
           </Typography.Text>
         )}
       </Card>
+      </>}
       <Card
         title="別の表への参照"
         size="small"
@@ -246,18 +252,57 @@ export function Relationships({
         </div>
         {!references.length && (
           <Typography.Text type="secondary">
-            表同士の外部キー参照を定義して、関連するレコードを連携できます。
+            {isMaster(source)
+              ? "マスター値の項目から別テーブルのレコードを参照できます。"
+              : "表同士の外部キー参照を定義して、関連するレコードを連携できます。"}
           </Typography.Text>
         )}
       </Card>
+      {isMaster(source) && (
+        <Card title="この定義の値を使うセル" size="small">
+          {usages.length ? (
+            <div className="usage-list">
+              {usages.map((usage) => (
+                <button
+                  type="button"
+                  key={JSON.stringify([usage.source.id, usage.row, usage.column])}
+                  className="usage-link"
+                  onClick={() => onUsage(usage.source.id, usage.row, usage.column)}
+                >
+                  <span className="usage-link-path">
+                    {usage.source.path} · {usage.row + 1} 行 · {usage.column}（キー{" "}
+                    {String(usage.key)}）
+                  </span>
+                </button>
+              ))}
+            </div>
+          ) : (
+            <Typography.Text type="secondary">
+              利用しているセルはありません。
+            </Typography.Text>
+          )}
+        </Card>
+      )}
       <Card title="コード生成" size="small">
         <div className="codegen-field">
           <label className="codegen-label">C#の型名</label>
           <Entry
             value={source.data.csharpName ?? ""}
             label="C#の型名"
-            placeholder="表名から自動生成"
-            onCommit={(v) => session.update(source.id, ["csharpName"], v)}
+            placeholder={isMaster(source) ? "定義名から自動生成" : "表名から自動生成"}
+            onCommit={(v) => {
+              const trimmed = v.trim();
+              session.change("C#の型名を編集", (s) => ({
+                ...s,
+                sources: s.sources.map((item) => {
+                  if (item.id !== source.id) return item;
+                  const data = { ...item.data };
+                  if (trimmed) data.csharpName = trimmed;
+                  else delete data.csharpName;
+                  return { ...item, raw: undefined, data };
+                }),
+              }));
+            }}
           />
           <div className="codegen-namespace">
             <span>生成先の名前空間</span>

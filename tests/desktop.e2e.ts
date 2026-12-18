@@ -95,6 +95,19 @@ test.beforeEach(async ({ browser }, info) => {
     data.records[0].id = "broken";
     await fs.writeFile(file, stringify(data));
   }
+  if (info.title.startsWith("マスター値の一覧")) {
+    const fields = Array.from({length:36}, (_, i) => ({
+      key:i+1, valueKey:i+1, name:"Limit"+(i+1), type:i === 0 ? "string" : "int"
+    }));
+    const record = Object.fromEntries(fields.map(f => [f.name, f.type === "string" ? "長いお知らせ".repeat(24) : f.key]));
+    await fs.writeFile(path.join(root, "sources/Limits.yaml"), stringify({
+      kind:"masterValue", table:"Limits", keyMode:"number", fields, records:[record]
+    }));
+    const file = path.join(root, "sources/announcements/announcement.yaml");
+    const data = parse(await fs.readFile(file, "utf8"));
+    data.records[0].message = {$masterValue:{definition:"Limits",key:1}};
+    await fs.writeFile(file,stringify(data));
+  }
   saveGate = undefined;
   service = new ProjectService();
   calls = [];
@@ -204,7 +217,7 @@ async function openNested(name: string) {
   );
 }
 async function selectSource(name: string) {
-  const search = page.getByLabel("表・型を検索");
+  const search = page.getByLabel("ファイルを検索");
   await search.fill(name);
   const target = page
     .locator(".tree-name")
@@ -653,10 +666,10 @@ test("hierarchy inline folder creation keeps focus through expansion and commits
     await settleTree();
     await expect(name).toBeFocused();
     await expect(name).toHaveValue(value);
-    await page.getByLabel("表・型を検索").click();
+    await page.getByLabel("ファイルを検索").click();
     await expect(name).toHaveCount(0);
     await expect(node(`${folder}/${value}`)).toBeVisible();
-    await expect(page.getByLabel("表・型を検索")).toBeFocused();
+    await expect(page.getByLabel("ファイルを検索")).toBeFocused();
   };
   await node("types").click();
   await createIn("types/outer", "created-child");
@@ -686,7 +699,7 @@ test("hierarchy inline folder creation keeps focus through expansion and commits
   await page.getByRole("menuitem", { name: /名前を変更/ }).click();
   await expect(name).toBeFocused();
   await name.fill("renamed-enum");
-  await page.getByLabel("表・型を検索").click();
+  await page.getByLabel("ファイルを検索").click();
   await expect(name).toHaveCount(0);
   await expect(node(`${grandchildPath}/renamed-enum.yaml`)).toBeVisible();
   await page.getByRole("button", { name: "元に戻す", exact: true }).click();
@@ -727,7 +740,7 @@ for (const kind of ["テーブル", "Enum", "Flags", "Custom Type", "Value Objec
       if (kind === "フォルダ" && value)
         await page.screenshot({ path: test.info().outputPath("after-create-cancel.png") });
       // A later outside click must not commit the canceled editor via blur.
-      await page.getByLabel("表・型を検索").click();
+      await page.getByLabel("ファイルを検索").click();
       await expect(page.locator(`.tree-name[data-path="${provisionalPath}"]`)).toHaveCount(0);
       await expect(page.locator('.tree-name').filter({ hasText: "cancelled-creation" })).toHaveCount(0);
       await expect(tabs).toHaveCount(tabCount);
@@ -800,7 +813,7 @@ for (const kind of ["テーブル", "フォルダ"]) {
     await page.getByRole("menuitem", { name: /名前を変更/ }).click();
     await name.fill("cancelled-rename");
     await name.press("Escape");
-    await page.getByLabel("表・型を検索").click();
+    await page.getByLabel("ファイルを検索").click();
     await expect(created).toBeVisible();
     await expect(page.locator('.tree-name').filter({ hasText: "cancelled-rename" })).toHaveCount(0);
   });
@@ -1597,7 +1610,7 @@ test("preview tabs replace clean previews, double click pins and editing before 
   await expect(page.getByLabel("message 行1", { exact: true })).toHaveValue(
     "入力途中も保持",
   );
-  const search = page.getByLabel("表・型を検索");
+  const search = page.getByLabel("ファイルを検索");
   await search.fill("rarity");
   await page
     .locator(".tree-name")
@@ -1670,7 +1683,7 @@ test("editor preferences preserve drafts, follow system theme and restore Explor
     "設定中のdraft",
   );
   await page.evaluate(() => (window as any).__command("explorer"));
-  await expect(page.getByLabel("表・型を検索")).toBeVisible();
+  await expect(page.getByLabel("ファイルを検索")).toBeVisible();
   await page
     .getByRole("button", { name: "エディター設定", exact: true })
     .click();
@@ -1873,7 +1886,7 @@ test("discard restores a saved file even if Undo removed it while close confirma
 });
 
 test("hierarchy aligns each child arrow with its parent icon and source kinds have coherent icons", async () => {
-  await page.getByLabel("表・型を検索").fill("deep-folder");
+  await page.getByLabel("ファイルを検索").fill("deep-folder");
   const node = (title: string) =>
     page
       .locator(`.tree-name[title="${title}"]`)
@@ -2017,8 +2030,8 @@ test("closing a pinned tab exits only that tab while edits and folder reveals do
   await page.getByLabel("候補5の名前", { exact: true }).fill("NewFlag");
   await page.getByLabel("候補5の名前", { exact: true }).press("Enter");
   await page.evaluate(() => ((window as any).__motions = []));
-  await page.getByLabel("表・型を検索").fill("types");
-  await page.getByLabel("表・型を検索").fill("");
+  await page.getByLabel("ファイルを検索").fill("types");
+  await page.getByLabel("ファイルを検索").fill("");
   expect(
     await page.evaluate(() =>
       (window as any).__motions.filter(
@@ -2310,7 +2323,7 @@ test("Explorer resize persists, supports keyboard, and creation reveals inside a
   await expect(resize).toHaveAttribute("aria-valuenow", "196");
   await page.reload();
   await expect(resize).toHaveAttribute("aria-valuenow", "196");
-  const search = page.getByLabel("表・型を検索");
+  const search = page.getByLabel("ファイルを検索");
   await search.fill("types");
   const folder = page.locator('.tree-name[data-path="types"]');
   await folder.click({ button: "right" });
@@ -3116,9 +3129,9 @@ test("hierarchy guides end at direct children and follow moves, Undo, filtering 
   await expand(moved);
   await expectLeaf(`${moved}/leaf.yaml`, 1, []);
 
-  await page.getByLabel("表・型を検索").fill("leaf");
+  await page.getByLabel("ファイルを検索").fill("leaf");
   await expectLeaf(`${moved}/leaf.yaml`, 1, []);
-  await page.getByLabel("表・型を検索").fill("");
+  await page.getByLabel("ファイルを検索").fill("");
   // Row recycling must not leave the root leaf's old geometry on deep nodes
   // or draw past the final child after scrolling back through a large folder.
   const holder = page.locator(".ant-tree-list-holder");
@@ -3998,8 +4011,10 @@ test("display functions keep the full group through file scope, insert, delete, 
   const values = page.locator(".display-text");
   await expect(values).toHaveText(["30%", "50%", "100%"]);
   await page.getByLabel("行1の操作", {exact:true}).click();
-  await page.getByRole("menuitem", {name:/下へ/}).click();
+  const moveDown = page.getByRole("menuitem", {name:/下へ/});
+  await moveDown.click();
   await expect(values).toHaveText(["50%", "30%", "100%"]);
+  await expect(moveDown).toBeHidden();
   await page.getByLabel("行1の操作", {exact:true}).click();
   await page.getByRole("menuitem", {name:/削除/}).click();
   await expect(values).toHaveText(["60%", "100%"]);
@@ -4024,7 +4039,7 @@ test("display functions keep the full group through file scope, insert, delete, 
 test("welcome sample demonstrates display functions and alternating rows", async () => {
   await page.getByRole("button", { name: /サンプルで試す/ }).click();
   await expect(page.getByText("冒険の道具箱", { exact: true }).first()).toBeVisible();
-  await page.getByLabel("表・型を検索").fill("drop");
+  await page.getByLabel("ファイルを検索").fill("drop");
   await page.getByRole("treeitem", { name: "テーブル drop" }).click();
   const values = page.locator(".display-text");
   await expect(values).toHaveText(["20%", "30%", "50%", "100%"]);
@@ -4114,4 +4129,97 @@ test("folder namespaces stop at the parent, confirm reactivation, and survive sa
   await expect(page.locator(".relationships code")).toHaveText("PjName.items");
   await selectSource("rarity");
   await expect(page.locator(".type-editor code")).toHaveText("PjName.types");
+});
+
+test("マスター値を作成してセルから参照し、改名・全保存・再読込する", async () => {
+  await page.getByRole("button", { name: "新しい項目", exact: true }).click();
+  await page.getByRole("menuitem", { name: /新しいマスター値$/ }).click();
+  const filename = page.getByLabel("項目の名前", { exact: true });
+  await filename.fill("Messages");
+  await filename.press("Enter");
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  const key = page.getByLabel("値のキー", { exact: true });
+  await key.fill("1001");
+  await key.press("Enter");
+  const property = page.getByLabel("プロパティ名", { exact: true });
+  await property.fill("Welcome");
+  await property.press("Enter");
+  const value = page.getByLabel("Welcomeの値", { exact: true });
+  await value.fill("こんにちは");
+  await value.press("Enter");
+  await selectSource("announcement");
+  await page.getByRole("button", { name: "マスター値を参照", exact: true }).first().click();
+  await page.getByRole("combobox", { name: "参照するマスター値" }).click();
+  await page.getByText("Messages / 1001 · Welcome", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Messages / 1001（こんにちは）" })).toBeVisible();
+  const tableSearch = page.getByRole("textbox", { name: "表を検索" });
+  await tableSearch.fill("こんにちは");
+  await expect(page.getByRole("button", { name: "Messages / 1001（こんにちは）" })).toBeVisible();
+  await tableSearch.fill("");
+  await page.getByRole("button", { name: "Messages / 1001（こんにちは）" }).click();
+  await page.getByRole("button", { name: "定義を開く", exact: true }).click();
+  await expect(key).toHaveValue("1001");
+  await page.getByRole("tab", { name: "定義設定" }).click();
+  const csharpName = page.getByLabel("C#の型名", { exact: true });
+  await csharpName.fill("MessageSettings");
+  await csharpName.press("Enter");
+  await expect(page.getByRole("button", { name: /0 件の問題/ })).toBeVisible();
+  await csharpName.fill("");
+  await csharpName.press("Enter");
+  await expect(page.getByRole("button", { name: /0 件の問題/ })).toBeVisible();
+  await page.getByRole("tab", { name: "値" }).click();
+  await key.fill("2002");
+  await key.press("Enter");
+  await saveAll();
+  await expect.poll(async () => fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8")).toContain("key: 2002");
+  await page.reload();
+  await selectSource("announcement");
+  await page.getByRole("button", { name: "Messages / 2002（こんにちは）" }).click();
+  await page.getByRole("button", { name: "直接値にする" }).click();
+  await expect(page.getByLabel("message 行1", { exact: true })).toHaveValue("こんにちは");
+});
+
+test("マスター値の一覧で追加・移動・検索・診断ジャンプと参照切れの保持を確認する", async () => {
+  const grid = page.locator(".master-list");
+  const rows = grid.locator("tbody tr");
+  await selectSource("Limits");
+  await expect(page.locator(".editor-title .source-kind-label")).toHaveText("MASTER VALUE");
+  await expect(rows).toHaveCount(36);
+  expect((await rows.first().boundingBox())!.height).toBeGreaterThanOrEqual(40);
+  if (process.env.WORKBENCH_CAPTURE)
+    await page.screenshot({path:path.join(process.env.WORKBENCH_CAPTURE, test.info().project.name + "-master-values.png"), animations:"disabled"});
+  await rows.first().getByLabel("値を移動").dragTo(rows.nth(2));
+  await expect(rows.nth(2).getByLabel("値のキー")).toHaveValue("1");
+  const search = page.getByRole("textbox", {name:"値を検索"});
+  await search.fill("Limit36");
+  await expect(rows).toHaveCount(1);
+  await page.getByRole("button",{name:"値を追加"}).click();
+  const key = rows.last().getByLabel("値のキー");
+  await expect(key).toBeFocused();
+  await expect(key).toBeInViewport();
+  await key.fill("2");
+  await key.press("Enter");
+  await search.fill("Limit20");
+  await page.getByRole("button",{name:/1 件の問題/}).click();
+  await page.locator(".problem-item").first().click();
+  await expect(key).toBeFocused();
+  await expect(key).toBeInViewport();
+  await expect(rows.last().locator('[aria-invalid="true"]')).toHaveCount(1);
+  await key.fill("37");
+  await key.press("Enter");
+  await page.keyboard.press("ArrowUp");
+  await expect(rows.nth(35).locator('[data-column="key"]')).toBeFocused();
+  await page.getByRole("button",{name:"問題を閉じる"}).click();
+  await page.getByRole("tab",{name:"定義設定"}).click();
+  await page.getByRole("button",{name:/announcement.yaml · 1 行 · message/}).click();
+  const ref = page.getByRole("button",{name:/Limits \/ 1（/});
+  await expect(ref).toBeVisible();
+  expect(await ref.evaluate(el => el.getBoundingClientRect().right <= el.closest(".data-cell")!.getBoundingClientRect().right)).toBe(true);
+  await selectSource("Limits");
+  await page.getByRole("button", { name: "Limit1の操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "削除" }).click();
+  await page.getByRole("button",{name:"値を追加"}).click();
+  await expect(key).toHaveValue("38");
+  await selectSource("announcement");
+  await expect(page.getByRole("button",{name:"Limits / 1（参照エラー）"})).toBeVisible();
 });

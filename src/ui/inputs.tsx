@@ -96,7 +96,10 @@ export function Entry({
             window.dispatchEvent(
               new CustomEvent("masterdata:error", { detail: error }),
             );
-            setDraft(text(value));
+            const original = text(value);
+            latest.current.draft = original;
+            setDraft(original);
+            window.desktop?.dirty(session.dirty);
           }
         }
         cancel.current = false;

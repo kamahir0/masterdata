@@ -4353,12 +4353,18 @@ test("OSのprefers-reduced-motion変更に動的追従し、ダークモード�
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+
+  // OSがreduceでも、ユーザーが明示的に「ON」を選ぶとモーションが有効化される
+  await page.evaluate(() => (window as any).__command("editor-settings"));
+  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
+  await settings.getByRole("radiogroup", { name: "モーション" }).getByText("ON", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+  await settings.getByRole("radiogroup", { name: "モーション" }).getByText("OS設定", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
 
   // ダークテーマで drop テーブルを開き、#EAF3F8 偶数行の文字色が濃色で高コントラストであることを検証
-  await page.evaluate(() => (window as any).__command("editor-settings"));
-  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
   await settings.getByText("ダーク", { exact: true }).click();
   await settings.locator(".ant-drawer-close").click();
   await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");

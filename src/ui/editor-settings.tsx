@@ -148,7 +148,7 @@ export function EditorSettings({
                 value: "system",
                 label: (
                   <>
-                    <DesktopOutlined aria-hidden /> システム
+                    <DesktopOutlined aria-hidden /> OS設定
                   </>
                 ),
               },

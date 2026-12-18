@@ -12,7 +12,6 @@ import {
   motion,
   usePresence,
   useAnimationControls,
-  useReducedMotion,
 } from "motion/react";
 import { resultTransition } from "./motion";
 import { FileContextMenu, type FileOperations } from "./file-context-menu";
@@ -173,8 +172,7 @@ function TabSlot({
 }) {
   const [present, safeToRemove] = usePresence();
   const controls = useAnimationControls();
-  const systemReduced = useReducedMotion();
-  const noMotion = reduced || !!systemReduced;
+  const noMotion = reduced;
   const node = useRef<HTMLDivElement>(null);
   const remove = useRef(safeToRemove);
   remove.current = safeToRemove;

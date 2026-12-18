@@ -45,7 +45,7 @@ export function resolveTarget(
     let part: string | number;
     if (typeof anchor === "string") {
       if (!isObject(value)) return null;
-      if (typed && path.length >= 2) {
+      if (typed && path[0] === "records" && path.length >= 2) {
         if (field?.array) return null;
         const owner = field ? typeSource(snapshot, field.type) : schema;
         field = fieldsOf(owner).find((f) => f.name === anchor);

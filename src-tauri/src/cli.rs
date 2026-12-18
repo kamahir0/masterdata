@@ -1417,7 +1417,12 @@ fn check_flags(
             || edit && matches!(flag.as_str(), "strict" | "dry-run")
             || allowed.split_whitespace().any(|s| s == flag))
         {
-            return Err(format!("未知のオプションです: --{flag}"));
+            let shown = if flag.starts_with('-') {
+                flag.clone()
+            } else {
+                format!("--{flag}")
+            };
+            return Err(format!("未知のオプションです: {shown}"));
         }
         for value in values {
             if BOOLEAN_FLAGS.contains(&flag.as_str()) {

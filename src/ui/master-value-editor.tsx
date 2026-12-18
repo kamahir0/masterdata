@@ -350,7 +350,7 @@ export function MasterValueEditor({
               },
               {
                 title: "キー",
-                width: 100,
+                width: 80,
                 onCell: ({ index }) => cellProps(index, "key"),
                 render: (_, { field: f, index: i }) => (
                   <Entry
@@ -370,7 +370,7 @@ export function MasterValueEditor({
               },
               {
                 title: "プロパティ名",
-                width: 184,
+                width: 144,
                 onCell: ({ index }) => cellProps(index, "name"),
                 render: (_, { field: f, index: i }) => (
                   <Entry
@@ -382,7 +382,7 @@ export function MasterValueEditor({
               },
               {
                 title: "型",
-                width: 192,
+                width: 176,
                 onCell: ({ index }) => cellProps(index, "type"),
                 render: (_, { field: f, index: i }) => (
                   <div className="master-type-cell">
@@ -429,7 +429,7 @@ export function MasterValueEditor({
               },
               {
                 title: "",
-                width: 48,
+                width: 40,
                 render: (_, { field: f, index: i }) => (
                   <Dropdown
                     trigger={["click"]}

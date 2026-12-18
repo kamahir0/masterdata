@@ -838,35 +838,55 @@ pub(crate) fn validate_resolved(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
     fn visit_cycle(
         types: &Types,
         name: &str,
-        stack: &HashSet<String>,
-        origin: &Source,
-        add: &mut dyn FnMut(&Source, Vec<PathKey>, String, &str),
-    ) {
-        if stack.contains(name) {
-            add(
-                origin,
-                vec![],
-                format!("型「{name}」の循環があります。"),
-                "CYCLE",
-            );
-            return;
+        visiting: &mut HashSet<String>,
+        cleared: &mut HashSet<String>,
+        cyclic: &mut HashMap<String, String>,
+    ) -> Option<String> {
+        if cleared.contains(name) {
+            return None;
+        }
+        if visiting.contains(name) {
+            return Some(name.to_string());
+        }
+        if let Some(found) = cyclic.get(name) {
+            return Some(found.clone());
         }
         let Some(src) = types.get(name) else {
-            return;
+            return None;
         };
         if src.data.get("custom").is_none() {
-            return;
+            return None;
         }
-        let mut next = stack.clone();
-        next.insert(name.to_string());
-        for f in fields_of(&src) {
-            visit_cycle(types, &f.r#type, &next, origin, add);
+        visiting.insert(name.to_string());
+        let mut cycle = None;
+        for f in fields_of(src) {
+            if cycle.is_none() {
+                cycle = visit_cycle(types, &f.r#type, visiting, cleared, cyclic);
+            }
         }
+        visiting.remove(name);
+        if let Some(ref found) = cycle {
+            cyclic.insert(name.to_string(), found.clone());
+        } else {
+            cleared.insert(name.to_string());
+        }
+        cycle
     }
 
+    let mut visiting = HashSet::new();
+    let mut cleared = HashSet::new();
+    let mut cyclic = HashMap::new();
     for s in &all_types {
         let t_name = s.data.get("name").map(|v| v.text()).unwrap_or_default();
-        visit_cycle(&types, &t_name, &HashSet::new(), s, &mut add);
+        if let Some(cycle) = visit_cycle(&types, &t_name, &mut visiting, &mut cleared, &mut cyclic)
+        {
+            add(
+                s,
+                vec![],
+                format!("型「{cycle}」の循環があります。"),
+                "CYCLE",
+            );
+        }
     }
 
     for table in &all_tables {
@@ -1326,5 +1346,20 @@ mod tests {
                 .iter()
                 .any(|p| p.path == vec!["secondaryKeys".into(), i.into()]));
         }
+    }
+
+    #[test]
+    fn deep_custom_type_dag_finishes_in_linear_time() {
+        let mut docs = Vec::new();
+        for i in 0..24 {
+            docs.push(format!(
+                "kind: type\nname: T{i}\ncustom: {{fields: [{{name: a, type: T{}}}, {{name: b, type: T{}}}]}}",
+                i + 1,
+                i + 1
+            ));
+        }
+        docs.push("kind: type\nname: T24\ncustom: {fields: [{name: v, type: int}]}".to_string());
+        let refs: Vec<&str> = docs.iter().map(|s| s.as_str()).collect();
+        assert!(diagnose(&refs).is_empty());
     }
 }

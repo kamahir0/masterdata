@@ -509,7 +509,9 @@ export class Session {
   renameMember(id: string, index: number, name: string) {
     const source = this.state.snapshot.sources.find((s) => s.id === id)!;
     const kind = typeKind(source)!;
-    const old = source.data[kind].members[index].name;
+    const target = source.data?.[kind]?.members?.[index];
+    if (!target || typeof target !== "object") return;
+    const old = target.name;
     this.change("候補名を変更", (snapshot) => {
       const sources = snapshot.sources.map((s) => {
         if (!Array.isArray(s.data?.records)) return s;

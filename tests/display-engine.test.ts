@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { DisplayEngine } from "../src/core/display-engine";
+import { autoContrastColor } from "../src/ui/display-grid";
 import type { DisplayInput, DisplayProgram } from "../src/core/display-model";
 
 const guest = readFileSync("src/core/display-guest.js", "utf8");
@@ -120,5 +121,42 @@ test("32 definitions over 2,000 rows evaluate within budget and guest Object.cre
     assert.equal(out[1][33].error, undefined);
   } finally {
     engine.dispose();
+  }
+});
+
+test("autoContrastColor guarantees WCAG 2.2 AA (>= 4.5:1) across dark, light, and mid-luminance #RRGGBB backgrounds", () => {
+  const relLum = (hex: string) => {
+    const [, r, g, b] = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex)!;
+    const ch = (s: string) => {
+      const v = parseInt(s, 16) / 255;
+      return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b);
+  };
+  const ratio = (a: string, b: string) => {
+    const [la, lb] = [relLum(a), relLum(b)].sort((x, y) => y - x);
+    return (la + 0.05) / (lb + 0.05);
+  };
+  const probes = [
+    "#000000",
+    "#ffffff",
+    "#EAF3F8",
+    "#767676",
+    "#7f7f7f",
+    "#8b5cf6",
+    "#e11d48",
+    "#237b50",
+    "#f59e0b",
+  ];
+  for (let r = 0; r <= 255; r += 17)
+    for (let g = 0; g <= 255; g += 17)
+      for (let b = 0; b <= 255; b += 17)
+        probes.push(
+          `#${r.toString(16).padStart(2, "0")}${g.toString(16).padStart(2, "0")}${b.toString(16).padStart(2, "0")}`,
+        );
+  for (const bg of probes) {
+    const fg = autoContrastColor(bg);
+    const cr = ratio(bg, fg);
+    assert.ok(cr >= 4.5, `${bg} -> ${fg} contrast ${cr.toFixed(2)} < 4.5`);
   }
 });

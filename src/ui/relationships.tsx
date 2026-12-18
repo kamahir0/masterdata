@@ -28,22 +28,42 @@ export function Relationships({
     value: f.name,
     label: `${f.name} · ${f.type}`,
   }));
-  const references: any[] = Array.isArray(source.data?.references)
-    ? source.data.references.filter(isObject)
+  const rawReferences: any[] = Array.isArray(source.data?.references)
+    ? source.data.references
     : [];
-  const secondary: any[] = Array.isArray(source.data?.secondaryKeys)
-    ? source.data.secondaryKeys.filter(isObject)
+  const references = rawReferences
+    .map((ref, rawIndex) => ({ ref, rawIndex }))
+    .filter(
+      (entry): entry is { ref: Record<string, any>; rawIndex: number } =>
+        isObject(entry.ref),
+    );
+  const rawSecondary: any[] = Array.isArray(source.data?.secondaryKeys)
+    ? source.data.secondaryKeys
     : [];
+  const secondary = rawSecondary
+    .map((key, rawIndex) => ({ key, rawIndex }))
+    .filter(
+      (entry): entry is { key: Record<string, any>; rawIndex: number } =>
+        isObject(entry.key),
+    );
   const setRefs = (next: any[]) =>
     session.update(source.id, ["references"], next, "参照を編集");
   const refRoot = useRef<HTMLDivElement>(null),
     keyRoot = useRef<HTMLDivElement>(null);
-  const refEditing = useEditing(refRoot, references.map(identity), {
-    context: source.id,
-  });
-  const keyEditing = useEditing(keyRoot, secondary.map(identity), {
-    context: source.id,
-  });
+  const refEditing = useEditing(
+    refRoot,
+    references.map(({ ref }) => identity(ref)),
+    {
+      context: source.id,
+    },
+  );
+  const keyEditing = useEditing(
+    keyRoot,
+    secondary.map(({ key }) => identity(key)),
+    {
+      context: source.id,
+    },
+  );
   return (
     <div className="relationships editor-scroll">
       {source.data.kind !== "masterValue" && <>
@@ -87,7 +107,7 @@ export function Relationships({
                 session.update(
                   source.id,
                   ["secondaryKeys"],
-                  [...secondary, key],
+                  [...rawSecondary, key],
                   "副キーを追加",
                 );
                 return { focus: identity(key) };
@@ -99,7 +119,7 @@ export function Relationships({
         }
       >
         <div className="definition-list" ref={keyRoot}>
-          {secondary.map((key, i) => (
+          {secondary.map(({ key, rawIndex }, i) => (
             <DefinitionItem
               key={identity(key)}
               identity={identity(key)}
@@ -111,7 +131,7 @@ export function Relationships({
                     session.update(
                       source.id,
                       ["secondaryKeys"],
-                      secondary.filter((_, j) => i !== j),
+                      rawSecondary.filter((_, j) => rawIndex !== j),
                     ),
                   [identity(key)],
                 )
@@ -128,7 +148,7 @@ export function Relationships({
                   onChange={(fields) =>
                     session.update(
                       source.id,
-                      ["secondaryKeys", i, "fields"],
+                      ["secondaryKeys", rawIndex, "fields"],
                       fields,
                     )
                   }
@@ -141,7 +161,7 @@ export function Relationships({
                     onChange={(v) =>
                       session.update(
                         source.id,
-                        ["secondaryKeys", i, "nonUnique"],
+                        ["secondaryKeys", rawIndex, "nonUnique"],
                         v,
                       )
                     }
@@ -174,7 +194,7 @@ export function Relationships({
                 target: { table: "", fields: [] },
               };
               refEditing.run(() => {
-                setRefs([...references, ref]);
+                setRefs([...rawReferences, ref]);
                 return { focus: identity(ref) };
               });
             }}
@@ -184,14 +204,14 @@ export function Relationships({
         }
       >
         <div className="definition-list" ref={refRoot}>
-          {references.map((ref, i) => (
+          {references.map(({ ref, rawIndex }, i) => (
             <DefinitionItem
               key={identity(ref)}
               identity={identity(ref)}
               removeLabel={`参照${i + 1}を削除`}
               onRemove={() =>
                 refEditing.run(
-                  () => setRefs(references.filter((_, j) => i !== j)),
+                  () => setRefs(rawReferences.filter((_, j) => rawIndex !== j)),
                   [identity(ref)],
                 )
               }
@@ -200,7 +220,7 @@ export function Relationships({
                   value={ref.name}
                   label={`参照${i + 1}の名前`}
                   onCommit={(v) =>
-                    session.update(source.id, ["references", i, "name"], v)
+                    session.update(source.id, ["references", rawIndex, "name"], v)
                   }
                 />
               }
@@ -213,7 +233,11 @@ export function Relationships({
                   options={fields}
                   value={Array.isArray(ref.fields) ? ref.fields : []}
                   onChange={(v) =>
-                    session.update(source.id, ["references", i, "fields"], v)
+                    session.update(
+                      source.id,
+                      ["references", rawIndex, "fields"],
+                      v,
+                    )
                   }
                 />
                 <span>→</span>
@@ -227,10 +251,14 @@ export function Relationships({
                   }))}
                   value={ref.target?.table || undefined}
                   onChange={(v) =>
-                    session.update(source.id, ["references", i, "target"], {
-                      table: v,
-                      fields: [],
-                    })
+                    session.update(
+                      source.id,
+                      ["references", rawIndex, "target"],
+                      {
+                        table: v,
+                        fields: [],
+                      },
+                    )
                   }
                 />
                 <Select
@@ -245,7 +273,7 @@ export function Relationships({
                   onChange={(v) =>
                     session.update(
                       source.id,
-                      ["references", i, "target", "fields"],
+                      ["references", rawIndex, "target", "fields"],
                       v,
                     )
                   }

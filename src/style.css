@@ -307,7 +307,7 @@ button:focus-visible,
   to { transform: scaleX(1); opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .file-tab[aria-selected="true"]::before {
+  :root:not([data-reduced-motion="false"]) .file-tab[aria-selected="true"]::before {
     animation: none;
   }
 }
@@ -594,6 +594,12 @@ button:focus-visible,
   box-shadow:
     inset 0 0 0 1px var(--accent),
     inset 0 -3px 0 0 var(--danger);
+}
+.data-cell.selected-cell.error-cell:has(.display-cell[data-fill]) {
+  box-shadow:
+    inset 0 -3px 0 0 var(--danger),
+    inset 0 0 0 2px var(--accent),
+    inset 0 0 0 3px color-mix(in srgb, var(--surface) 75%, transparent);
 }
 .value-control {
   display: grid;
@@ -1887,7 +1893,23 @@ button:focus-visible,
   width: 100%;
 }
 .display-cell .value-control { flex: 1; }
-.display-cell[data-ink] :is(input, .ant-select-content-value, .complex-value, .reference-label) { color: var(--display-color); transition: none; }
+.display-cell[data-ink] :is(
+  input,
+  .ant-select-content-value,
+  .ant-select-selection-placeholder,
+  .ant-select-arrow,
+  .complex-value,
+  .reference-label,
+  .null-value,
+  .master-ref-chip,
+  .master-ref-chip-key
+) {
+  color: var(--display-color) !important;
+  transition: none;
+}
+.display-cell[data-ink] .master-ref-chip {
+  border-color: color-mix(in srgb, var(--display-color) 32%, transparent) !important;
+}
 .display-cell[data-fill] :is(.entry, .ant-select, .complex-value, .null-value) { background-color: transparent; }
 .display-cell[data-weight] :is(input, button, .ant-select-content-value) { font-weight: var(--display-weight); }
 .display-cell[data-italic] :is(input, button, .ant-select-content-value) { font-style: var(--display-font); }
@@ -2091,6 +2113,7 @@ button:focus-visible,
 }
 .master-list .ant-table-content {
   overflow-x: auto;
+  border-radius: var(--radius-panel) var(--radius-panel) 0 0;
 }
 .master-list thead th {
   position: sticky;
@@ -2099,7 +2122,7 @@ button:focus-visible,
   background: var(--subtle) !important;
 }
 .master-list table {
-  min-width: 660px;
+  min-width: 540px;
 }
 .master-list td[data-column="key"] .entry {
   font-variant-numeric: tabular-nums;

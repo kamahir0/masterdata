@@ -37,22 +37,28 @@ export function TypeEditor({
 }) {
   const kind = typeKind(source);
   const definition = kind && isObject(source.data?.[kind]) ? source.data[kind] : {};
-  const members = Array.isArray(definition.members)
-    ? definition.members.filter(isObject)
+  const rawMembers: any[] = Array.isArray(definition.members)
+    ? definition.members
     : [];
+  const members = rawMembers
+    .map((member, rawIndex) => ({ member, rawIndex }))
+    .filter(
+      (entry): entry is { member: Record<string, any>; rawIndex: number } =>
+        isObject(entry.member),
+    );
   const locked = (member: any) => kind === "flags" && member?.name === "None";
-  const minimum = members.some(locked) ? 1 : 0;
+  const minimum = members.some(({ member }) => locked(member)) ? 1 : 0;
   const setMembers = (next: any[], label = "候補を編集") =>
     session.update(source.id, [kind!, "members"], next, label);
   const add = () => {
     let index = 1;
-    while (members.some((m: any) => m.name === `Member${index}`)) index++;
+    while (members.some(({ member }) => member.name === `Member${index}`)) index++;
     let value = kind === "flags" ? 1n : 0n;
-    while (members.some((m: any) => String(m.value) === String(value)))
+    while (members.some(({ member }) => String(member.value) === String(value)))
       value = kind === "flags" ? value * 2n : value + 1n;
     const member = { name: `Member${index}`, value };
     editing.run(() => {
-      setMembers([...members, member], "候補を追加");
+      setMembers([...rawMembers, member], "候補を追加");
       return { focus: identity(member) };
     });
   };
@@ -62,21 +68,26 @@ export function TypeEditor({
       to < minimum ||
       to >= members.length ||
       from === to ||
-      locked(members[from])
+      locked(members[from].member)
     )
       return;
-    const next = [...members];
-    next.splice(to, 0, next.splice(from, 1)[0]);
+    const next = [...rawMembers];
+    const [moved] = next.splice(members[from].rawIndex, 1);
+    next.splice(members[to].rawIndex, 0, moved);
     setMembers(next, "候補を並べ替え");
   };
   const root = useRef<HTMLDivElement>(null);
-  const editing = useEditing(root, members.map(identity), {
-    context: source.id,
-  });
+  const editing = useEditing(
+    root,
+    members.map(({ member }) => identity(member)),
+    {
+      context: source.id,
+    },
+  );
   usePointerSort(root, (_, from, to) =>
     move(
-      members.findIndex((m: any) => identity(m) === from),
-      members.findIndex((m: any) => identity(m) === to),
+      members.findIndex(({ member }) => identity(member) === from),
+      members.findIndex(({ member }) => identity(member) === to),
     ),
   );
   if (!kind) return null;
@@ -127,12 +138,12 @@ export function TypeEditor({
             data-motion-layout="definition-frame"
             data-motion-size="height"
           >
-              <Table<any>
+              <Table<{ member: Record<string, any>; rawIndex: number }>
                 size="small"
                 pagination={false}
                 dataSource={members}
-                rowKey={identity}
-                onRow={(member) =>
+                rowKey={({ member }) => identity(member)}
+                onRow={({ member }) =>
                   locked(member)
                     ? {}
                     : ({
@@ -145,7 +156,7 @@ export function TypeEditor({
                   {
                     title: "",
                     width: 40,
-                    render: (_, member) => (
+                    render: (_, { member }) => (
                       <span
                         className="drag-handle"
                         data-sort-handle="members"
@@ -158,19 +169,21 @@ export function TypeEditor({
                   },
                   {
                     title: "名前",
-                    render: (_, member, i) => (
+                    render: (_, { member, rawIndex }, i) => (
                       <Entry
                         disabled={locked(member)}
                         value={member.name}
                         label={`候補${i + 1}の名前`}
-                        onCommit={(v) => session.renameMember(source.id, i, v)}
+                        onCommit={(v) =>
+                          session.renameMember(source.id, rawIndex, v)
+                        }
                       />
                     ),
                   },
                   {
                     title: "値",
                     width: 220,
-                    render: (_, member, i) => (
+                    render: (_, { member, rawIndex }, i) => (
                       <Entry
                         disabled={locked(member)}
                         value={member.value}
@@ -179,7 +192,7 @@ export function TypeEditor({
                         onCommit={(v) =>
                           session.update(
                             source.id,
-                            [kind, "members", i, "value"],
+                            [kind, "members", rawIndex, "value"],
                             parseInput(v, definition.underlying),
                           )
                         }
@@ -189,7 +202,7 @@ export function TypeEditor({
                   {
                     title: "",
                     width: 50,
-                    render: (_, member, i) => (
+                    render: (_, { member, rawIndex }, i) => (
                       <Dropdown
                         trigger={["click"]}
                         menu={{
@@ -220,8 +233,8 @@ export function TypeEditor({
                               ? editing.run(
                                   () =>
                                     setMembers(
-                                      members.filter(
-                                        (_: any, j: number) => i !== j,
+                                      rawMembers.filter(
+                                        (_: any, j: number) => rawIndex !== j,
                                       ),
                                       "候補を削除",
                                     ),

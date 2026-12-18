@@ -633,11 +633,13 @@ function Workspace({
           return;
         }
         // Native menu shortcuts must not mutate background tabs or undo history
-        // while a modal dialog (e.g. display script editor or confirm) is open.
+        // while a modal dialog (e.g. display script editor or new project) is open.
+        // CloseFileDialog explicitly tolerates native Undo/Redo while pending,
+        // so only non-close modals block undo/redo while any modal blocks tab/file actions.
         // Note: .ant-modal-wrap is position:fixed so offsetParent is always null.
-        const hasOpenModal = Array.from(
+        const openModals = Array.from(
           document.querySelectorAll<HTMLElement>(".ant-modal-wrap"),
-        ).some((el) => {
+        ).filter((el) => {
           const style = getComputedStyle(el);
           return (
             style.display !== "none" &&
@@ -645,7 +647,12 @@ function Workspace({
             el.getBoundingClientRect().width > 0
           );
         });
-        if (hasOpenModal) return;
+        const hasBlockingModal = openModals.some(
+          (el) => !el.querySelector(".close-file-dialog"),
+        );
+        const hasCloseDialog = openModals.length > 0 && !hasBlockingModal;
+        if (hasBlockingModal) return;
+        if (hasCloseDialog && command !== "undo" && command !== "redo") return;
         if (command === "open") void actions.current.open();
         if (!browser && command === "new")
           void actions.current.guarded(() => setNewOpen(true));
@@ -1367,7 +1374,7 @@ export default function Root() {
   return (
     <ConfigProvider locale={jaJP} theme={configTheme}>
       <ComponentMotionProvider motion={!reduced}>
-        <MotionConfig reducedMotion={reduced ? "always" : "user"}>
+        <MotionConfig reducedMotion={reduced ? "always" : "never"}>
           <AntApp>
             <Workspace
               preferences={preferences}

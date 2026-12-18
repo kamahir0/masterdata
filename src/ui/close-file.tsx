@@ -18,6 +18,7 @@ export function CloseFileDialog({
   return (
     <Modal
       open
+      className="close-file-dialog"
       title="ファイルの変更を保存しますか？"
       onCancel={cancel}
       closable={!busy}

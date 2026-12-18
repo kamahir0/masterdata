@@ -566,8 +566,10 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
       }
       const own = ownFields.map((n) => table.fields.find((f) => f.name === n)!);
       if (own.some((f) => f.array || !!f.nullable !== !!own[0].nullable) ||
-          targetFields.some((n) => target.fields.some((f) => f.name === n && f.array)))
+          targetFields.some((n) => target.fields.some((f) => f.name === n && f.array))) {
         add(table.source, referencePath, "配列は参照キーにできません。複合参照のnullableは全項目で揃えてください。", "REFERENCE");
+        continue;
+      }
       if (
         ownFields.some(
           (n: string, i: number) =>

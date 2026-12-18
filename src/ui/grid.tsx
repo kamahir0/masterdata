@@ -120,10 +120,12 @@ export function GridEditor({
     tableId?: string;
     sources: Source[];
     masters: Source[];
+    types: Source[];
     model: ReturnType<typeof displayModel>;
-  }>({ sources: [], masters: [], model: undefined });
+  }>({ sources: [], masters: [], types: [], model: undefined });
   const model = useMemo(() => {
     const masters = snapshot.sources.filter(isMaster);
+    const typeSources = snapshot.sources.filter((s) => s.data?.kind === "type");
     const tableSources = table?.sources ?? [];
     const prev = displayCache.current;
     if (
@@ -131,7 +133,9 @@ export function GridEditor({
       prev.sources.length === tableSources.length &&
       prev.sources.every((s, i) => s === tableSources[i]) &&
       prev.masters.length === masters.length &&
-      prev.masters.every((s, i) => s === masters[i])
+      prev.masters.every((s, i) => s === masters[i]) &&
+      prev.types.length === typeSources.length &&
+      prev.types.every((s, i) => s === typeSources[i])
     ) {
       return prev.model;
     }
@@ -140,6 +144,7 @@ export function GridEditor({
       tableId: table?.source.id,
       sources: tableSources,
       masters,
+      types: typeSources,
       model: next,
     };
     return next;
@@ -680,7 +685,7 @@ export function GridEditor({
       fixed: "left",
       onCell: metaCell,
       title: <span className="tag-heading">配布タグ</span>,
-      width: 155,
+      width: 180,
       render: (_, row) => (
         <Select
           aria-label={`行${row.index + 1}のタグ`}

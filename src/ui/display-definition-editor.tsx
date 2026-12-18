@@ -348,7 +348,7 @@ export function DisplayDefinitionEditor({ source }: { source: Source }) {
         onOk={apply}
         onCancel={cancel}
         okText="適用"
-        cancelText="キャンセル"
+        cancelText="取消"
         width={800}
         mask={{ closable: false }}
         destroyOnHidden
@@ -427,7 +427,7 @@ export function DisplayDefinitionEditor({ source }: { source: Source }) {
           )}
           <Typography.Text type="secondary">
             未完成でも適用・保存できます。適用後はUndo /
-            Redo、キャンセルでこの入力を破棄します。
+            Redo、取消でこの入力を破棄します。
           </Typography.Text>
           {stale && (
             <Alert

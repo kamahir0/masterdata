@@ -256,10 +256,16 @@ export function autoContrastColor(hex: string): string {
   };
   const luminance =
     0.2126 * channel(m[1]) + 0.7152 * channel(m[2]) + 0.0722 * channel(m[3]);
-  // Compare contrast against dark ink (#1c1c1c, L≈0.0116) vs light ink (#f5f5f5, L≈0.913)
-  const darkContrast = (luminance + 0.05) / (0.0116 + 0.05);
-  const lightContrast = (0.913 + 0.05) / (luminance + 0.05);
-  return darkContrast >= lightContrast ? "#1c1c1c" : "#f5f5f5";
+  // Prefer softened ink (#1c1c1c, L≈0.0116 / #f5f5f5, L≈0.913) when >= 4.5:1;
+  // fall back to pure #000000 / #ffffff for mid-luminance backgrounds so every #RRGGBB meets WCAG 2.2 AA (>= 4.5:1).
+  const darkSoft = (luminance + 0.05) / (0.0116 + 0.05);
+  const lightSoft = (0.913 + 0.05) / (luminance + 0.05);
+  if (darkSoft >= 4.5 || lightSoft >= 4.5) {
+    return darkSoft >= lightSoft ? "#1c1c1c" : "#f5f5f5";
+  }
+  const darkPure = (luminance + 0.05) / 0.05;
+  const lightPure = 1.05 / (luminance + 0.05);
+  return darkPure >= lightPure ? "#000000" : "#ffffff";
 }
 
 function DisplayCell({

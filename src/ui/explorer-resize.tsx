@@ -84,8 +84,15 @@ export function ExplorerResize({
         if (committed !== undefined && committed !== value) update(committed);
       }}
       onPointerUp={(event) => {
-        if (event.currentTarget.hasPointerCapture(event.pointerId))
+        if (event.currentTarget.hasPointerCapture(event.pointerId)) {
           event.currentTarget.releasePointerCapture(event.pointerId);
+        } else if (drag.current) {
+          const committed = drag.current.current;
+          drag.current = null;
+          setDragging(false);
+          document.documentElement.style.removeProperty("cursor");
+          if (committed !== value) update(committed);
+        }
       }}
     />
   );

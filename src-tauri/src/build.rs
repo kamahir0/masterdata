@@ -97,12 +97,23 @@ fn field_type(f: &Field) -> String {
     )
 }
 
-fn props_cs(fields: &[Field], table: Option<&TableInfo>) -> String {
+fn property_name(name: &str, master: bool) -> String {
+    if master && name != "MasterValueRowId" { format!("@{name}") } else { public_name(name) }
+}
+
+fn props_cs(fields: &[Field], table: Option<&TableInfo>, master: bool) -> String {
     fields
         .iter()
         .enumerate()
         .map(|(i, f)| {
-            let mut annotations = vec![format!("[Key({})]", f.key.unwrap_or(i as i64))];
+            let mut annotations = Vec::new();
+            if master && f.name == "MasterValueRowId" {
+                annotations.push(
+                    "[System.ComponentModel.EditorBrowsable(System.ComponentModel.EditorBrowsableState.Never)]"
+                        .to_string(),
+                );
+            }
+            annotations.push(format!("[Key({})]", f.key.unwrap_or(i as i64)));
             if let Some(tbl) = table {
                 if let Some(pk_arr) = tbl
                     .source
@@ -151,7 +162,7 @@ fn props_cs(fields: &[Field], table: Option<&TableInfo>) -> String {
                 "  {}\n  public {} {} {{ get; set; }}{}",
                 annotations.join("\n  "),
                 field_type(f),
-                public_name(&f.name),
+                property_name(&f.name, master),
                 init
             )
         })
@@ -165,7 +176,10 @@ pub struct GeneratedBuild {
     pub input: String,
 }
 
-pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
+pub fn generate(input: &Snapshot) -> GeneratedBuild {
+    let (expanded, _) = crate::master_values::resolve(input);
+    let snapshot = &expanded;
+    let master_ids: std::collections::HashSet<_> = input.sources.iter().filter(|s| crate::master_values::is_master(s)).map(|s| &s.id).collect();
     let types = type_sources(snapshot);
     let all_tables = tables(snapshot);
     let mut files = IndexMap::new();
@@ -214,7 +228,7 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
         } else if kind == "custom" {
             code.push_str(&format!(
                 "[MessagePackObject]\npublic partial struct {name} {{\n  public {name}() {{}}\n{}\n}}\n",
-                props_cs(&fields_of(source), None)
+                props_cs(&fields_of(source), None, false)
             ));
         } else {
             let underlying = d
@@ -303,7 +317,7 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
                     .iter()
                     .map(|n| {
                         let f = table.fields.iter().find(|f| &f.name == n).unwrap();
-                        let prop = public_name(n);
+                        let prop = property_name(n, master_ids.contains(&table.source.id));
                         if optional && f.r#type != "string" && !f.array {
                             format!("{prop}.Value")
                         } else {
@@ -329,7 +343,7 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
                 let null_guard = if optional {
                     let cond = own_fields
                         .iter()
-                        .map(|n| format!("{} is null", public_name(n)))
+                        .map(|n| format!("{} is null", property_name(n, master_ids.contains(&table.source.id))))
                         .collect::<Vec<_>>()
                         .join(" && ");
                     let fallback = if non_unique {
@@ -357,7 +371,7 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
             format!(
                 "{prefix}[MemoryTable({}), MessagePackObject]\npublic sealed partial class {name} {{\n{}{helpers}\n}}\n",
                 quote_cs(&table.name),
-                props_cs(&table.fields, Some(table))
+                props_cs(&table.fields, Some(table), master_ids.contains(&table.source.id))
             ),
         );
     }
@@ -455,7 +469,7 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
             .map(|f| {
                 format!(
                     "{} = {}",
-                    public_name(&f.name),
+                    property_name(&f.name, master_ids.contains(&table.source.id)),
                     read_expr(
                         snapshot,
                         f,
@@ -501,6 +515,11 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
         body.push_str(&format!(
             "if (database.{name}Table.Count != rows{name}.Count) throw new Exception(\"Reload count differs\");\nforeach (var expected in rows{name}) {{ var actual = database.{name}Table.FindBy{find_by}({tuple}); if (!MessagePackSerializer.Serialize(expected).SequenceEqual(MessagePackSerializer.Serialize(actual))) throw new Exception(\"Reload values differ\"); }}\n"
         ));
+        if master_ids.contains(&table.source.id) {
+            body.push_str(&format!(
+                "if (!MessagePackSerializer.Serialize(rows{name}[0]).SequenceEqual(MessagePackSerializer.Serialize(database.MasterValues().{name}))) throw new Exception(\"MasterValue extension property differs\");\n"
+            ));
+        }
     }
     body.push_str("File.WriteAllBytes(args[1], bytes);\nConsole.WriteLine(\"PASS MasterMemory build / reload / every selected row\");\n");
 
@@ -521,6 +540,24 @@ pub fn generate(snapshot: &Snapshot) -> GeneratedBuild {
         dataset.insert(t.name.clone(), Value::Array(rows));
     }
 
+    let mut properties = String::new();
+    for table in all_tables
+        .iter()
+        .filter(|t| master_ids.contains(&t.source.id))
+    {
+        let name = class_name(table);
+        properties.push_str(&format!(
+            "  public {name} {name} => database.{name}Table.FindByMasterValueRowId(0);\n"
+        ));
+    }
+    if !properties.is_empty() {
+        files.insert(
+            "MasterValueDatabase.g.cs".into(),
+            format!(
+                "// Generated by MasterData. Do not edit.\n#nullable enable\nnamespace Masterdata.Generated;\npublic readonly struct MasterValueDatabase {{\n  private readonly MemoryDatabase database;\n  public MasterValueDatabase(MemoryDatabase database) => this.database = database;\n{properties}}}\npublic static class MemoryDatabaseMasterValueExtensions {{\n  public static MasterValueDatabase MasterValues(this MemoryDatabase database) => new MasterValueDatabase(database);\n}}\n"
+            ),
+        );
+    }
     GeneratedBuild {
         files,
         program,
@@ -593,6 +630,7 @@ pub fn build_workspace(
         ));
     }
 
+    let (expanded, _) = crate::master_values::resolve(&snapshot);
     let generated = generate(&snapshot);
     let id = uid();
     let directory = safe_path(&workspace.root, &format!(".masterdata/builds/{id}"))?;
@@ -629,7 +667,7 @@ pub fn build_workspace(
         return Err("成果物のreload確認を取得できませんでした。".to_string());
     }
 
-    let all_tables = tables(&snapshot);
+    let all_tables = tables(&expanded);
     let total_records: usize = all_tables
         .iter()
         .map(|t| {

@@ -194,6 +194,7 @@ export function ValueControl({
   label,
   reference,
   navigate,
+  placeholder,
 }: {
   snapshot: Snapshot;
   field: Field;
@@ -203,6 +204,7 @@ export function ValueControl({
   label: string;
   reference?: ReferenceOption[];
   navigate?: (value: ReferenceOption) => void;
+  placeholder?: string;
 }) {
   const type = typeSource(snapshot, field.type);
   const kind = typeKind(type);
@@ -317,6 +319,7 @@ export function ValueControl({
       <Entry
         value={value}
         label={label}
+        placeholder={placeholder}
         numeric={primitive !== "string"}
         onCommit={(v) => onChange(parseInput(v, primitive))}
       />

@@ -18,6 +18,10 @@ import { serialize, parseSource } from "./yaml";
 import { defaultValue, newRecord } from "./schema";
 import { inheritIdentity, withIdentity } from "./identity";
 import { mapRecords, mapTypedValue } from "./structure";
+import {
+  removeNamespaceFolders,
+  renameNamespaceFolders,
+} from "./namespaces";
 export interface SessionState {
   project: LoadedProject | null;
   snapshot: Snapshot;
@@ -347,13 +351,23 @@ export class Session {
         : p.startsWith(`${oldPath}/`)
           ? newPath + p.slice(oldPath.length)
           : p;
-    this.change("移動・名前変更", (s) => ({
-      ...s,
-      sources: s.sources.map((f) =>
-        rename(f.path) === f.path ? f : { ...f, path: rename(f.path) },
-      ),
-      folders: s.folders.map(rename),
-    }));
+    this.change("移動・名前変更", (s) => {
+      const isFolder = !s.sources.some((f) => f.path === oldPath);
+      const namespaces = isFolder
+        ? renameNamespaceFolders(s.config.namespaces, oldPath, newPath)
+        : s.config.namespaces;
+      return {
+        ...s,
+        sources: s.sources.map((f) =>
+          rename(f.path) === f.path ? f : { ...f, path: rename(f.path) },
+        ),
+        folders: s.folders.map(rename),
+        config:
+          namespaces === s.config.namespaces
+            ? s.config
+            : { ...s.config, namespaces },
+      };
+    });
   }
   private checkDestination(newPath: string) {
     if (
@@ -377,15 +391,22 @@ export class Session {
       throw new Error("同名の項目が存在します。");
   }
   remove(paths: string[]) {
-    this.change("削除", (s) => ({
-      ...s,
-      sources: s.sources.filter(
-        (f) => !paths.some((p) => f.path === p || f.path.startsWith(`${p}/`)),
-      ),
-      folders: s.folders.filter(
-        (f) => !paths.some((p) => f === p || f.startsWith(`${p}/`)),
-      ),
-    }));
+    this.change("削除", (s) => {
+      const namespaces = removeNamespaceFolders(s.config.namespaces, paths);
+      return {
+        ...s,
+        sources: s.sources.filter(
+          (f) => !paths.some((p) => f.path === p || f.path.startsWith(`${p}/`)),
+        ),
+        folders: s.folders.filter(
+          (f) => !paths.some((p) => f === p || f.startsWith(`${p}/`)),
+        ),
+        config:
+          namespaces === s.config.namespaces
+            ? s.config
+            : { ...s.config, namespaces },
+      };
+    });
   }
   addField(id: string, copyIndex?: number): Field {
     const source = this.state.snapshot.sources.find((f) => f.id === id)!;

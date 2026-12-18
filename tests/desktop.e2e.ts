@@ -54,6 +54,8 @@ test.beforeEach(async ({ browser }, info) => {
         `kind: type\nname: Extra${i}\ncustom:\n  fields: []\n`,
       );
   }
+  if (info.title.startsWith("folder namespaces"))
+    await fs.mkdir(path.join(root, "sources/Battle/Tutorial/Enemy"), {recursive: true});
   if (info.title.startsWith("hierarchy")) {
     await fs.mkdir(
       path.join(
@@ -4092,6 +4094,41 @@ test("window close discard and save failure protect data", async () => {
   await dialog.getByRole("button", { name: "保存しない" }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__closed)).toBe(true);
   expect(await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8")).not.toContain("保存しない変更");
+});
+
+test("folder namespaces stop at the parent, confirm reactivation, and survive save and reopen", async () => {
+  const settings = page.getByRole("dialog", { name: "プロジェクト設定" });
+  const open = () => page.getByRole("button", { name: "プロジェクト設定", exact: true }).click();
+  const row = (folder: string) => settings.locator(`[data-namespace-folder="${folder}"]`);
+  await open();
+  const rootInput = settings.getByRole("textbox", { name: "ルート名前空間" });
+  await rootInput.fill("PjName"); await rootInput.press("Enter");
+  await settings.getByRole("switch", { name: "フォルダ構成を既定で反映" }).click();
+  await settings.getByRole("switch", { name: "Battle/Tutorialを名前空間に含める" }).click();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle");
+  const enemyToggle = settings.getByRole("switch", { name: "Battle/Tutorial/Enemyを名前空間に含める" });
+  const confirmModal = page.getByRole("dialog", { name: "親フォルダもONにしますか？" });
+  await enemyToggle.click();
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(confirmModal).toBeHidden();
+  await expect(enemyToggle).not.toBeChecked();
+  await enemyToggle.click();
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole("button", { name: "まとめてONにする" }).click();
+  await expect(confirmModal).toBeHidden();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
+  await settings.locator(".ant-drawer-close").click();
+  await saveAll();
+  await expect.poll(async () => readConfig(await fs.readFile(path.join(root, "masterdata.toml"), "utf8")).namespaces?.root).toBe("PjName");
+  await page.reload(); await open();
+  await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
+  await settings.locator(".ant-drawer-close").click();
+  await selectSource("schema");
+  await page.getByRole("tab", { name: "キーと参照", exact: true }).click();
+  await expect(page.locator(".relationships code")).toHaveText("PjName.items");
+  await selectSource("rarity");
+  await expect(page.locator(".type-editor code")).toHaveText("PjName.types");
 });
 
 test("マスター値を作成してセルから参照し、改名・全保存・再読込する", async () => {

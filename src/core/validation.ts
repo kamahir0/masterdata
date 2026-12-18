@@ -15,6 +15,11 @@ import {
   list,
 } from "./types";
 import { primitiveOf, inProfile } from "./schema";
+import {
+  effectiveNamespace,
+  namespaceError,
+  sourceFolder,
+} from "./namespaces";
 import { resolveMasterValues } from "./master-values";
 const ranges: Record<string, [bigint, bigint]> = {
   int: [-2147483648n, 2147483647n],
@@ -42,6 +47,22 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
   const allTables = tables(snapshot);
   const allTypes = typeSources(snapshot);
   const names = new Map<string, Source>();
+  const namespaceSegments = new Set<string>();
+  if (snapshot.config.namespaces) {
+    const ns = snapshot.config.namespaces;
+    for (const source of snapshot.sources) {
+      if (
+        source.syntaxError ||
+        !isObject(source.data) ||
+        !["schema", "type"].includes(source.data.kind)
+      )
+        continue;
+      const full = effectiveNamespace(ns, sourceFolder(source.path));
+      if (full.length > ns.root.length + 1)
+        for (const seg of full.slice(ns.root.length + 1).split("."))
+          namespaceSegments.add(seg);
+    }
+  }
   for (const source of snapshot.sources) {
     if (source.syntaxError) {
       add(source, [], source.syntaxError, "YAML");
@@ -50,6 +71,10 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
     if (!isObject(source.data)) {
       add(source, [], "定義は項目と値を持つ形式にしてください。", "SHAPE");
       continue;
+    }
+    if (snapshot.config.namespaces && ["schema", "type"].includes(source.data.kind)) {
+      const error = namespaceError(snapshot.config.namespaces, sourceFolder(source.path));
+      if (error) add(source, [], error, "NAMESPACE");
     }
     if (!["schema", "data", "type"].includes(source.data.kind))
       add(
@@ -94,6 +119,13 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           [],
           "生成する型名は英字・数字・_で指定してください。",
           "NAME",
+        );
+      else if (namespaceSegments.has(String(generatedName)))
+        add(
+          source,
+          [],
+          `型名「${generatedName}」が名前空間のフォルダ名と重複しています。C#の型名またはフォルダ名を変更するか、フォルダの名前空間反映をOFFにしてください。`,
+          "NAMESPACE",
         );
     }
   }

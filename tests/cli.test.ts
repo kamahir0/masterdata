@@ -794,7 +794,9 @@ test("マスター値の参照はプロファイルと型を検証し、直接�
   const root = await tempDir(t);
   const cli = (...args: string[]) => runCli([...args, "--json"], { cwd: root });
   assert.equal((await runCli(["init", root])).exitCode, 0);
-  const definition = path.join(root, "sources", "battle.yaml");
+  await fs.appendFile(path.join(root, "masterdata.toml"), '\n[namespaces]\nroot = "GameData"\nuseFolders = true\n');
+  await fs.mkdir(path.join(root, "sources", "Battle"));
+  const definition = path.join(root, "sources", "Battle", "battle.yaml");
   const quest = path.join(root, "sources", "quest.yaml");
   const source = `kind: masterValue
 table: BattleSettings
@@ -823,7 +825,7 @@ records:
   assert.deepEqual(dataset.Quest.map((row: {limit: unknown}) => Number(row.limit)), [6, 3]);
   const generatedDb = await fs.readFile(path.join(directory, "Generated", "MasterValueDatabase.g.cs"), "utf8");
   assert.match(generatedDb, /public readonly struct MasterValueDatabase/);
-  assert.match(generatedDb, /public BattleSettings BattleSettings => database\.BattleSettingsTable\.FindByMasterValueRowId\(0\);/);
+  assert.match(generatedDb, /public global::GameData\.Battle\.BattleSettings BattleSettings => database\.BattleSettingsTable\.FindByMasterValueRowId\(0\);/);
   assert.match(generatedDb, /public static MasterValueDatabase MasterValues\(this MemoryDatabase database\)/);
   const generatedModel = await fs.readFile(path.join(directory, "Generated", "BattleSettings.g.cs"), "utf8");
   assert.match(generatedModel, /EditorBrowsableState\.Never/);
@@ -834,7 +836,7 @@ records:
   const aliasedDir = JSON.parse(builtAliased.stdout).result.directory;
   assert.match(
     await fs.readFile(path.join(aliasedDir, "Generated", "MasterValueDatabase.g.cs"), "utf8"),
-    /public BattleConfig BattleConfig => database\.BattleConfigTable\.FindByMasterValueRowId\(0\);/,
+    /public global::GameData\.Battle\.BattleConfig BattleConfig => database\.BattleConfigTable\.FindByMasterValueRowId\(0\);/,
   );
   await fs.writeFile(definition, source);
   await fs.writeFile(quest, records.replace("key: 1001", 'key: "1001"'));

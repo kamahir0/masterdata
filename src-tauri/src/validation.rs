@@ -57,6 +57,17 @@ pub fn valid_identifier(name: &str) -> bool {
     chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
 }
 
+pub fn namespace_segment(name: &str) -> bool {
+    static IDENT: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    const RESERVED: &str = "abstract as base bool break byte case catch char checked class const continue decimal default delegate do double else enum event explicit extern false finally fixed float for foreach goto if implicit in int interface internal is lock long namespace new null object operator out override params private protected public readonly ref return sbyte sealed short sizeof stackalloc static string struct switch this throw true try typeof uint ulong unchecked unsafe ushort using virtual void volatile while __arglist __makeref __reftype __refvalue";
+    IDENT
+        .get_or_init(|| {
+            regex::Regex::new(r"\A[_\p{L}\p{Nl}][_\p{L}\p{Nl}\p{Nd}\p{Mn}\p{Mc}\p{Pc}]*\z").unwrap()
+        })
+        .is_match(name)
+        && !RESERVED.split_ascii_whitespace().any(|word| word == name)
+}
+
 pub fn public_name(name: &str) -> String {
     let mut out = String::new();
     let mut cap_next = true;
@@ -95,6 +106,28 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
     let all_tables = tables(&snapshot);
     let all_types = type_sources(&snapshot);
     let mut names: HashMap<String, Source> = HashMap::new();
+    let mut namespace_segments: HashSet<String> = HashSet::new();
+    if let Some(ns) = &snapshot.config.namespaces {
+        for source in &snapshot.sources {
+            if source.syntax_error.is_some() || !source.data.is_object() {
+                continue;
+            }
+            let kind = source
+                .data
+                .get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !matches!(kind, "schema" | "type") {
+                continue;
+            }
+            let full = ns.for_source(&source.path);
+            if let Some(rest) = full.strip_prefix(&format!("{}.", ns.root)) {
+                for seg in rest.split('.') {
+                    namespace_segments.insert(seg.to_string());
+                }
+            }
+        }
+    }
 
     for source in &snapshot.sources {
         if let Some(err) = &source.syntax_error {
@@ -110,7 +143,18 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
             );
             continue;
         }
-        let kind = source.data.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+        let kind = source
+            .data
+            .get("kind")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        if matches!(kind, "schema" | "type") {
+            if let Some(ns) = &snapshot.config.namespaces {
+                if let Err(message) = ns.check_source(&source.path) {
+                    add(source, vec![], message, "NAMESPACE");
+                }
+            }
+        }
         if !matches!(kind, "schema" | "data" | "type") {
             add(
                 source,
@@ -169,6 +213,15 @@ pub fn validate(input: &Snapshot, profile: &str) -> Vec<Problem> {
                     vec![],
                     "生成する型名は英字・数字・_で指定してください。".to_string(),
                     "NAME",
+                );
+            } else if namespace_segments.contains(&generated_name) {
+                add(
+                    source,
+                    vec![],
+                    format!(
+                        "型名「{generated_name}」が名前空間のフォルダ名と重複しています。C#の型名またはフォルダ名を変更するか、フォルダの名前空間反映をOFFにしてください。"
+                    ),
+                    "NAMESPACE",
                 );
             }
         }

@@ -8,8 +8,12 @@ import { PlusOutlined } from "@ant-design/icons";
 import { type Snapshot, type Source, fieldsOf, tables } from "../core/types";
 import { session } from "../core/session";
 import { Entry } from "./inputs";
+import {
+  defaultNamespaces,
+  effectiveNamespace,
+  sourceFolder,
+} from "../core/namespaces";
 import { isMaster, masterUsages } from "../core/master-values";
-
 export function Relationships({
   source,
   snapshot,
@@ -300,6 +304,15 @@ export function Relationships({
               }));
             }}
           />
+          <div className="codegen-namespace">
+            <span>生成先の名前空間</span>
+            <code>
+              {effectiveNamespace(
+                snapshot.config.namespaces ?? defaultNamespaces,
+                sourceFolder(source.path),
+              )}
+            </code>
+          </div>
         </div>
       </Card>
     </div>

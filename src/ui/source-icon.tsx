@@ -53,11 +53,16 @@ export function SourceKindIcon({
             <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1" />
             <path d="M2 6h12M6 6v7.5M10 6v7.5M2 10h12" />
           </>
-        ) : kind === "data" || kind === "masterValue" ? (
+        ) : kind === "data" ? (
           <>
             <rect x="1.75" y="2.25" width="12.5" height="11.5" rx="1" />
             <path d="M6.5 5h5M6.5 8h5M6.5 11h5" />
             <path d="M4 5h.1M4 8h.1M4 11h.1" strokeWidth="2" />
+          </>
+        ) : kind === "masterValue" ? (
+          <>
+            <path d="M2.5 8.2V3.25a.75.75 0 0 1 .75-.75H8.2l5.25 5.25a.75.75 0 0 1 0 1.06l-4.64 4.64a.75.75 0 0 1-1.06 0z" />
+            <circle cx="5.75" cy="5.75" r=".85" fill="currentColor" stroke="none" />
           </>
         ) : kind === "enum" ? (
           <>
@@ -114,7 +119,7 @@ export function sourceKind(source?: Source): SourceKind {
       : (typeKind(source) ?? "file");
 }
 export const kindBadges: Record<SourceKind, string> = {
-  masterValue: "マスター値",
+  masterValue: "MASTER VALUE",
   table: "TABLE",
   data: "TABLE DATA",
   enum: "ENUM",

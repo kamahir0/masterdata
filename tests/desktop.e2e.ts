@@ -4146,8 +4146,9 @@ test("マスター値の一覧で追加・移動・検索・診断ジャンプ�
   const grid = page.locator(".master-list");
   const rows = grid.locator("tbody tr");
   await selectSource("Limits");
+  await expect(page.locator(".editor-title .source-kind-label")).toHaveText("MASTER VALUE");
   await expect(rows).toHaveCount(36);
-  expect((await rows.first().boundingBox())!.height).toBe(40);
+  expect((await rows.first().boundingBox())!.height).toBeGreaterThanOrEqual(40);
   if (process.env.WORKBENCH_CAPTURE)
     await page.screenshot({path:path.join(process.env.WORKBENCH_CAPTURE, test.info().project.name + "-master-values.png"), animations:"disabled"});
   await rows.first().getByLabel("値を移動").dragTo(rows.nth(2));
@@ -4178,7 +4179,8 @@ test("マスター値の一覧で追加・移動・検索・診断ジャンプ�
   await expect(ref).toBeVisible();
   expect(await ref.evaluate(el => el.getBoundingClientRect().right <= el.closest(".data-cell")!.getBoundingClientRect().right)).toBe(true);
   await selectSource("Limits");
-  await page.getByRole("button",{name:"Limit1を削除",exact:true}).click();
+  await page.getByRole("button", { name: "Limit1の操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "削除" }).click();
   await page.getByRole("button",{name:"値を追加"}).click();
   await expect(key).toHaveValue("38");
   await selectSource("announcement");

@@ -414,7 +414,7 @@ export class Session {
     }
     const next = [...fields];
     next.splice(template ? copyIndex! + 1 : fields.length, 0, field);
-    this.change(isMaster(source) ? "値を追加" : template ? "項目を複製" : "項目を追加", (snapshot) => {
+    this.change(isMaster(source) ? (template ? "値を複製" : "値を追加") : template ? "項目を複製" : "項目を追加", (snapshot) => {
       const sources = mapRecords(
         snapshot,
         source,

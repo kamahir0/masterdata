@@ -1,17 +1,20 @@
 import {
   Button,
+  Dropdown,
   Empty,
   Input,
   Popover,
   Select,
-  Space,
+  Table,
   Tooltip,
   type InputRef,
 } from "antd";
 import {
+  CopyOutlined,
   LinkOutlined,
   LockOutlined,
   HolderOutlined,
+  MoreOutlined,
   PlusOutlined,
   SearchOutlined,
   DeleteOutlined,
@@ -180,6 +183,14 @@ export function MasterValueEditor({
     ),
   );
 
+  const add = (copyIndex?: number) => {
+    setQuery("");
+    setTarget({
+      id: identity(session.addField(source.id, copyIndex)),
+      column: "key",
+    });
+  };
+
   function cellProps(index: number, column: MasterColumn) {
     const messages = issues.get(index + ":" + column);
     return {
@@ -191,103 +202,121 @@ export function MasterValueEditor({
     };
   }
   return (
-    <div className="grid-editor master-values-editor">
-      <div className="grid-toolbar">
-        <Input
-          className="table-search"
-          aria-label="値を検索"
-          placeholder="この定義を検索"
-          prefix={<SearchOutlined />}
-          allowClear
-          ref={findRef}
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <Tooltip
-          title={
-            locked
-              ? "値または参照元がある間は、キー方式を変更できません。"
-              : undefined
-          }
-        >
-          <div className="master-key-mode">
-            <span className="master-key-mode-label">
-              {locked && <LockOutlined aria-hidden />}
-              キー方式
+    <div className="editor-scroll master-values-editor" ref={scroller}>
+      <div className="master-values-frame">
+        <div className="master-values-bar">
+          <div className="master-values-bar-left">
+            <Tooltip
+              title={
+                locked
+                  ? "値または参照元がある間は、キー方式を変更できません。"
+                  : undefined
+              }
+            >
+              <div className="master-key-mode">
+                <span className="master-key-mode-label">
+                  {locked && <LockOutlined aria-hidden />}
+                  キー方式
+                </span>
+                <Select
+                  aria-label="キー方式"
+                  value={source.data.keyMode}
+                  disabled={locked}
+                  options={[
+                    { value: "number", label: "数値" },
+                    { value: "string", label: "文字列" },
+                  ]}
+                  onChange={(v) => session.update(source.id, ["keyMode"], v)}
+                />
+              </div>
+            </Tooltip>
+            <span className="master-values-count">
+              {needle
+                ? `${visible.length} / ${fields.length} 件`
+                : `${fields.length} 件`}
             </span>
-            <Select
-              aria-label="キー方式"
-              size="small"
-              value={source.data.keyMode}
-              disabled={locked}
-              options={[
-                { value: "number", label: "数値" },
-                { value: "string", label: "文字列" },
-              ]}
-              onChange={(v) => session.update(source.id, ["keyMode"], v)}
-            />
           </div>
-        </Tooltip>
-      </div>
-      <div
-        className="editor-scroll master-list"
-        ref={scroller}
-        onKeyDownCapture={(e) => {
-          if (e.nativeEvent.isComposing) return;
-          const el = e.target as HTMLElement;
-          const cell = el.closest<HTMLTableCellElement>("td[data-column]");
-          if (!cell) return;
-          if (e.key === "Enter" && el.matches("input.entry")) {
-            e.preventDefault();
-            e.stopPropagation();
-            cell.focus();
-            return;
-          }
-          if (el !== cell) return;
-          const row = cell.parentElement as HTMLTableRowElement;
-          let next: Element | null | undefined;
-          switch (e.key) {
-            case "ArrowDown":
-              next = row.nextElementSibling?.children[cell.cellIndex];
-              break;
-            case "ArrowUp":
-              next = row.previousElementSibling?.children[cell.cellIndex];
-              break;
-            case "ArrowRight":
-              next = cell.nextElementSibling;
-              break;
-            case "ArrowLeft":
-              next = cell.previousElementSibling;
-              break;
-            case "Enter":
-            case "F2":
-              next = cell.querySelector("input, button");
-              break;
-            default:
+          <Input
+            className="table-search"
+            aria-label="値を検索"
+            placeholder="この定義を検索"
+            prefix={<SearchOutlined />}
+            allowClear
+            ref={findRef}
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+        <div
+          className="definition-table master-list"
+          data-motion-layout="definition-frame"
+          data-motion-size="height"
+          onKeyDownCapture={(e) => {
+            if (e.nativeEvent.isComposing) return;
+            const el = e.target as HTMLElement;
+            const cell = el.closest<HTMLTableCellElement>("td[data-column]");
+            if (!cell) return;
+            if (e.key === "Enter" && el.matches("input.entry")) {
+              e.preventDefault();
+              e.stopPropagation();
+              cell.focus();
               return;
-          }
-          e.preventDefault();
-          if (next instanceof HTMLElement) next.focus();
-        }}
-      >
-        <table>
-          <thead>
-            <tr>
-              {["", "キー", "プロパティ名", "型", "値", "操作"].map((label) => (
-                <th key={label}>{label}</th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visible.map(({ field: f, index: i }) => (
-              <tr
-                key={identity(f)}
-                data-sort-group="master-values"
-                data-sort-key={identity(f)}
-                data-sort-anchor
-                data-sort-order={i}
-              >
-                <td>
+            }
+            if (el !== cell) return;
+            const row = cell.parentElement as HTMLTableRowElement;
+            let next: Element | null | undefined;
+            switch (e.key) {
+              case "ArrowDown":
+                next = row.nextElementSibling?.children[cell.cellIndex];
+                break;
+              case "ArrowUp":
+                next = row.previousElementSibling?.children[cell.cellIndex];
+                break;
+              case "ArrowRight":
+                next = cell.nextElementSibling;
+                break;
+              case "ArrowLeft":
+                next = cell.previousElementSibling;
+                break;
+              case "Enter":
+              case "F2":
+                next = cell.querySelector("input, button");
+                break;
+              default:
+                return;
+            }
+            e.preventDefault();
+            if (next instanceof HTMLElement) next.focus();
+          }}
+        >
+          <Table<{ field: Field; index: number }>
+            size="small"
+            pagination={false}
+            rowKey={({ field }) => identity(field)}
+            dataSource={visible}
+            locale={{
+              emptyText: (
+                <Empty
+                  image={Empty.PRESENTED_IMAGE_SIMPLE}
+                  description={
+                    needle ? "一致する値はありません" : "最初の値を追加しましょう"
+                  }
+                />
+              ),
+            }}
+            onRow={({ field, index }) =>
+              ({
+                "data-sort-group": "master-values",
+                "data-sort-key": identity(field),
+                "data-sort-anchor": "",
+                "data-sort-order": index,
+              }) as any
+            }
+            columns={[
+              {
+                title: "",
+                width: 38,
+                render: () => (
                   <span
                     className="drag-handle"
                     data-sort-handle="master-values"
@@ -296,8 +325,13 @@ export function MasterValueEditor({
                   >
                     <HolderOutlined />
                   </span>
-                </td>
-                <td {...cellProps(i, "key")}>
+                ),
+              },
+              {
+                title: "キー",
+                width: 100,
+                onCell: ({ index }) => cellProps(index, "key"),
+                render: (_, { field: f, index: i }) => (
                   <Entry
                     label="値のキー"
                     value={f.valueKey}
@@ -311,15 +345,25 @@ export function MasterValueEditor({
                       )
                     }
                   />
-                </td>
-                <td {...cellProps(i, "name")}>
+                ),
+              },
+              {
+                title: "プロパティ名",
+                width: 184,
+                onCell: ({ index }) => cellProps(index, "name"),
+                render: (_, { field: f, index: i }) => (
                   <Entry
                     label="プロパティ名"
                     value={f.name}
                     onCommit={(v) => session.renameField(source.id, i, v)}
                   />
-                </td>
-                <td {...cellProps(i, "type")}>
+                ),
+              },
+              {
+                title: "型",
+                width: 192,
+                onCell: ({ index }) => cellProps(index, "type"),
+                render: (_, { field: f, index: i }) => (
                   <div className="master-type-cell">
                     <TypeSelect
                       snapshot={snapshot}
@@ -335,8 +379,12 @@ export function MasterValueEditor({
                       }
                     />
                   </div>
-                </td>
-                <td {...cellProps(i, "value")}>
+                ),
+              },
+              {
+                title: "値",
+                onCell: ({ index }) => cellProps(index, "value"),
+                render: (_, { field: f }) => (
                   <ValueControl
                     snapshot={snapshot}
                     field={f}
@@ -356,59 +404,64 @@ export function MasterValueEditor({
                       })
                     }
                   />
-                </td>
-                <td className="master-actions-cell">
-                  <Space size={0}>
-                    {[-1, 1].map((delta) => (
-                      <Button
-                        key={delta}
-                        type="text"
-                        size="small"
-                        className="master-row-action"
-                        aria-label={delta < 0 ? "上へ" : "下へ"}
-                        disabled={!!needle || !fields[i + delta]}
-                        icon={delta < 0 ? <UpOutlined /> : <DownOutlined />}
-                        onClick={() => move(i, i + delta)}
-                      />
-                    ))}
+                ),
+              },
+              {
+                title: "",
+                width: 48,
+                render: (_, { field: f, index: i }) => (
+                  <Dropdown
+                    trigger={["click"]}
+                    menu={{
+                      items: [
+                        { key: "copy", label: "複製", icon: <CopyOutlined /> },
+                        {
+                          key: "up",
+                          label: "上へ",
+                          icon: <UpOutlined />,
+                          disabled: !!needle || i === 0,
+                        },
+                        {
+                          key: "down",
+                          label: "下へ",
+                          icon: <DownOutlined />,
+                          disabled: !!needle || i === fields.length - 1,
+                        },
+                        {
+                          key: "delete",
+                          label: "削除",
+                          icon: <DeleteOutlined />,
+                          danger: true,
+                        },
+                      ],
+                      onClick: ({ key }) =>
+                        key === "copy"
+                          ? add(i)
+                          : key === "delete"
+                            ? session.removeField(source.id, i)
+                            : move(i, key === "up" ? i - 1 : i + 1),
+                    }}
+                  >
                     <Button
                       type="text"
-                      size="small"
-                      className="master-row-action master-row-delete"
-                      aria-label={f.name + "を削除"}
-                      icon={<DeleteOutlined />}
-                      onClick={() => session.removeField(source.id, i)}
+                      aria-label={`${f.name || `値${i + 1}`}の操作`}
+                      icon={<MoreOutlined />}
                     />
-                  </Space>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!visible.length && (
-          <Empty
-            image={Empty.PRESENTED_IMAGE_SIMPLE}
-            description={
-              needle ? "一致する値はありません" : "最初の値を追加しましょう"
-            }
+                  </Dropdown>
+                ),
+              },
+            ]}
           />
-        )}
-      </div>
-      <div className="grid-footer">
-        <Button
-          size="small"
-          icon={<PlusOutlined aria-hidden />}
-          onClick={() => {
-            setQuery("");
-            setTarget({
-              id: identity(session.addField(source.id)),
-              column: "key",
-            });
-          }}
-        >
-          値を追加
-        </Button>
-        <span>{visible.length} 件</span>
+          <div className="definition-add" data-motion-layout="definition-add">
+            <Button
+              type="dashed"
+              icon={<PlusOutlined aria-hidden />}
+              onClick={() => add()}
+            >
+              値を追加
+            </Button>
+          </div>
+        </div>
       </div>
     </div>
   );

@@ -4092,11 +4092,16 @@ test("folder namespaces stop at the parent, confirm reactivation, and survive sa
   await settings.getByRole("switch", { name: "Battle/Tutorialを名前空間に含める" }).click();
   await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle");
   const enemyToggle = settings.getByRole("switch", { name: "Battle/Tutorial/Enemyを名前空間に含める" });
+  const confirmModal = page.getByRole("dialog", { name: "親フォルダもONにしますか？" });
   await enemyToggle.click();
-  await page.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole("button", { name: "キャンセル", exact: true }).click();
+  await expect(confirmModal).toBeHidden();
   await expect(enemyToggle).not.toBeChecked();
   await enemyToggle.click();
-  await page.getByRole("button", { name: "まとめてONにする" }).click();
+  await expect(confirmModal).toBeVisible();
+  await confirmModal.getByRole("button", { name: "まとめてONにする" }).click();
+  await expect(confirmModal).toBeHidden();
   await expect(row("Battle/Tutorial/Enemy").locator("code")).toHaveText("PjName.Battle.Tutorial.Enemy");
   await settings.locator(".ant-drawer-close").click();
   await saveAll();

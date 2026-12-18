@@ -139,18 +139,21 @@ function SourceText({ source }: { source: Source }) {
 function Workspace({
   preferences,
   setPreferences,
+  reduced,
+  palette,
 }: {
   preferences: EditorPreferences;
   setPreferences: React.Dispatch<React.SetStateAction<EditorPreferences>>;
+  reduced: boolean;
+  palette: (typeof workbenchThemes)[keyof typeof workbenchThemes];
 }) {
   const browser = isBrowser();
   const browserRunStatus = useSyncExternalStore(
     browserStatus.subscribe,
     browserStatus.get,
   );
-  const reduced = preferences.reduced;
-  const setReduced = (reduced: boolean) =>
-    setPreferences((old) => ({ ...old, reduced }));
+  const setReduced = (next: boolean) =>
+    setPreferences((old) => ({ ...old, motion: next ? "off" : "on" }));
   const state = useSyncExternalStore(session.subscribe, session.getState);
   const { snapshot, project, revision } = state;
   const { message, modal } = AntApp.useApp();
@@ -835,7 +838,7 @@ function Workspace({
                   active={active}
                   preview={preview}
                   wrap={preferences.tabLayout === "wrap"}
-                  reduced={preferences.reduced}
+                  reduced={reduced}
                   dirty={(source) => session.dirtySource(source)}
                   select={select}
                   pin={(id) => select(id, true)}
@@ -940,7 +943,7 @@ function Workspace({
                         }}
                       >
                         <NestedEditor
-                          reduced={preferences.reduced}
+                          reduced={reduced}
                           cursor={cursor}
                           snapshot={snapshot}
                           setCursor={setCursor}
@@ -980,7 +983,11 @@ function Workspace({
                         <Badge
                           count={problems.length}
                           showZero
-                          color={problems.length ? "#e76f51" : "#52a88a"}
+                          color={
+                            problems.length
+                              ? palette["danger-fill"]
+                              : palette["success-fill"]
+                          }
                         />
                         {validating && <Spin size="small" />}
                       </Space>
@@ -1024,15 +1031,24 @@ function Workspace({
             </main>
           </div>
           <footer className="statusbar">
-            <button onClick={() => setProblemsOpen(!problemsOpen)}>
-              <WarningOutlined /> {problems.length} 件の問題
+            <button
+              type="button"
+              aria-expanded={problemsOpen}
+              onClick={() => setProblemsOpen(!problemsOpen)}
+            >
+              {problems.length ? <WarningOutlined /> : <CheckCircleOutlined />}{" "}
+              {problems.length} 件の問題
               {validating ? " · 確認中" : ""}
             </button>
             <span>{source?.path ?? snapshot.config.name}</span>
             <Space>
               <span>UTF-8</span>
               <span>YAML</span>
-              <button onClick={() => setReduced(!reduced)}>
+              <button
+                type="button"
+                aria-pressed={!reduced}
+                onClick={() => setReduced(!reduced)}
+              >
                 {`モーション: ${reduced ? "OFF" : "ON"}`}
               </button>
             </Space>
@@ -1176,6 +1192,7 @@ function Workspace({
             )}
             {buildError && (
               <motion.div
+                key={buildError}
                 initial={reduced ? false : { opacity: 0, y: 6 }}
                 animate={{ opacity: 1, y: 0 }}
                 transition={reduced ? { duration: 0 } : resultTransition}
@@ -1276,8 +1293,7 @@ function Workspace({
   );
 }
 export default function Root() {
-  const { preferences, setPreferences, dark } = useEditorPreferences();
-  const reduced = preferences.reduced;
+  const { preferences, setPreferences, dark, reduced } = useEditorPreferences();
   const palette = workbenchThemes[dark ? "dark" : "light"];
   useLayoutEffect(() => {
     for (const [name, value] of Object.entries(palette))
@@ -1356,6 +1372,8 @@ export default function Root() {
             <Workspace
               preferences={preferences}
               setPreferences={setPreferences}
+              reduced={reduced}
+              palette={palette}
             />
           </AntApp>
         </MotionConfig>

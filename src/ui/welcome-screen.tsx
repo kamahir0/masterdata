@@ -53,7 +53,7 @@ export function WelcomeScreen({
       <motion.div
         initial={{ opacity: 0, y: 18 }}
         animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.35 }}
+        transition={{ duration: 0.3, ease: [0.16, 1, 0.3, 1] }}
         className="welcome-main"
       >
         <Typography.Title>MasterData</Typography.Title>
@@ -107,9 +107,10 @@ export function WelcomeScreen({
       </motion.div>
       <motion.div
         className="welcome-card"
+        aria-hidden="true"
         initial={{ opacity: 0, x: 20 }}
         animate={{ opacity: 1, x: 0 }}
-        transition={{ delay: 0.12, duration: 0.35 }}
+        transition={{ delay: 0.08, duration: 0.32, ease: [0.16, 1, 0.3, 1] }}
       >
         <div className="welcome-card-header">
           <span className="preview-dot" />

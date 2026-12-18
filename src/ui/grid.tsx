@@ -680,7 +680,7 @@ export function GridEditor({
       fixed: "left",
       onCell: metaCell,
       title: <span className="tag-heading">配布タグ</span>,
-      width: 210,
+      width: 155,
       render: (_, row) => (
         <Select
           aria-label={`行${row.index + 1}のタグ`}

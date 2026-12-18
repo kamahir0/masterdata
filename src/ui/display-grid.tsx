@@ -247,6 +247,21 @@ export function GridBodyCell({
   return <DisplayCell key={displayCell.cellKey} {...displayCell} cell={cell} />;
 }
 
+export function autoContrastColor(hex: string): string {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return "#1c1c1c";
+  const channel = (s: string) => {
+    const v = parseInt(s, 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance =
+    0.2126 * channel(m[1]) + 0.7152 * channel(m[2]) + 0.0722 * channel(m[3]);
+  // Compare contrast against dark ink (#1c1c1c, L≈0.0116) vs light ink (#f5f5f5, L≈0.913)
+  const darkContrast = (luminance + 0.05) / (0.0116 + 0.05);
+  const lightContrast = (0.913 + 0.05) / (luminance + 0.05);
+  return darkContrast >= lightContrast ? "#1c1c1c" : "#f5f5f5";
+}
+
 function DisplayCell({
   display,
   row,
@@ -267,6 +282,9 @@ function DisplayCell({
   const lastStyle = useRef<CellDisplay["style"]>(undefined);
   if (result) lastStyle.current = result.style;
   const style = result ? result.style : lastStyle.current;
+  const effectiveColor =
+    style?.color ??
+    (style?.backgroundColor ? autoContrastColor(style.backgroundColor) : undefined);
   const css: React.CSSProperties = {
     fontWeight:
       style?.bold === undefined ? undefined : style.bold ? "bold" : "normal",
@@ -276,7 +294,7 @@ function DisplayCell({
         : style.italic
           ? "italic"
           : "normal",
-    color: style?.color,
+    color: effectiveColor,
   };
   return (
     <div
@@ -290,12 +308,12 @@ function DisplayCell({
         style={
           {
             ...css,
-            "--display-color": style?.color,
+            "--display-color": effectiveColor,
             "--display-weight": css.fontWeight,
             "--display-font": css.fontStyle,
           } as React.CSSProperties
         }
-        data-ink={style?.color}
+        data-ink={effectiveColor}
         data-fill={style?.backgroundColor}
         data-weight={style?.bold}
         data-italic={style?.italic}

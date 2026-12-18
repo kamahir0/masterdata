@@ -34,6 +34,9 @@ export function visualCopy(
     "padding",
     "margin",
     "gap",
+    "column-gap",
+    "row-gap",
+    "grid-template-columns",
     "align-items",
     "justify-content",
     "flex-direction",
@@ -66,8 +69,10 @@ export function visualCopy(
         attribute.name === "id"
       )
         copy.removeAttribute(attribute.name);
-    if (element instanceof HTMLInputElement && copy instanceof HTMLInputElement)
+    if (element instanceof HTMLInputElement && copy instanceof HTMLInputElement) {
       copy.value = element.value;
+      copy.checked = element.checked;
+    }
   });
   branches.forEach(({ copy, box }) => {
     Object.assign(copy.style, {

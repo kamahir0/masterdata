@@ -361,7 +361,7 @@ test("tab selection motion stays inside the active tab, keeps drafts and respect
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.evaluate(() => (window as any).__command("editor-settings"));
   const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
-  await settings.getByRole("switch", { name: "モーション", exact: true }).click();
+  await settings.getByText("OFF", { exact: true }).click();
   await settings.locator(".ant-drawer-close").click();
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
   await expectNoMotion();
@@ -4346,4 +4346,37 @@ test("モーダル表示中のTauriショートカットは背後セッション
   await page.getByRole("button", { name: /キャンセル|取\s*消/ }).click();
   await page.getByRole("tab", { name: "データ", exact: true }).click();
   await expect(page.getByLabel("message 行1", { exact: true })).toHaveValue("モーダル前編集");
+});
+
+test("OSのprefers-reduced-motion変更に動的追従し、ダークモード動的書式背景で文字コントラストを保つ", async () => {
+  // 初期状態（motion: "system"）でOS設定を後からreduceにすると即時追従する
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+
+  // ダークテーマで drop テーブルを開き、#EAF3F8 偶数行の文字色が濃色で高コントラストであることを検証
+  await page.evaluate(() => (window as any).__command("editor-settings"));
+  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
+  await settings.getByText("ダーク", { exact: true }).click();
+  await settings.locator(".ant-drawer-close").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.locator('.tree-name[title="drop"]').click();
+  await page.locator('.tree-name[title="drop/drop.yaml"]').click();
+  const coloredCell = page.locator('.display-cell[data-fill="#EAF3F8"]').first();
+  await expect(coloredCell).toBeVisible();
+  const ink = await coloredCell.getAttribute("data-ink");
+  expect(ink).toBeTruthy();
+  const color = await coloredCell.evaluate((el) => {
+    const input = el.querySelector<HTMLElement>("input, .display-text");
+    return getComputedStyle(input ?? el).color;
+  });
+  // Dark ink on #EAF3F8 (rgb components all < 80, not white text!)
+  const match = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(match).toBeTruthy();
+  expect(Number(match![1])).toBeLessThan(80);
+  expect(Number(match![2])).toBeLessThan(80);
+  expect(Number(match![3])).toBeLessThan(80);
 });

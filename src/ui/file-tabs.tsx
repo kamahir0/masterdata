@@ -236,7 +236,7 @@ function TabSlot({
       aria-hidden={!present || undefined}
       initial={noMotion ? false : { width: 0, opacity: 0 }}
       animate={controls}
-      onUpdate={present ? reveal : undefined}
+      onAnimationComplete={present ? reveal : undefined}
     >
       {present
         ? children

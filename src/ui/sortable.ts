@@ -183,8 +183,9 @@ export function usePointerSort(
             height: `${clip.height}px`,
           });
           Object.assign(ghost.row.style, {
-            left: `${origin.left - clip.left}px`,
-            top: `${origin.top - clip.top + y - event.clientY}px`,
+            left: "0px",
+            top: "0px",
+            transform: `translate3d(${origin.left - clip.left}px, ${origin.top - clip.top + y - event.clientY}px, 0)`,
           });
         }
         host
@@ -235,7 +236,7 @@ export function usePointerSort(
               cancelable: true,
             }),
           );
-        paint();
+        if (dx || dy) paint();
         frame = requestAnimationFrame(tick);
       };
       const pointerMove = (e: PointerEvent) => {

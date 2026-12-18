@@ -9,4 +9,4 @@ formatRules:
     script: |
       // 小さなサンプル向け。全表検索するため大規模なテーブルでは負荷に注意。
       // 表示上の絞り込みではなく、テーブル全体のレコード順で判定する。
-      return table.rows.indexOf(row) % 2 === 1 ? { backgroundColor: "#EAF3F8" } : null;
+      return table.rows.indexOf(row) % 2 === 1 ? { backgroundColor: "#EAF3F8", color: "#1F2933" } : null;

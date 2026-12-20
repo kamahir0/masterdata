@@ -119,14 +119,25 @@ function SourceText({ source }: { source: Source }) {
           編集を反映
         </Button>
       </div>
+      {source.syntaxError && (
+        <Alert
+          type="error"
+          showIcon
+          banner
+          title="YAML構文エラーのためソース表示になっています"
+          description={source.syntaxError}
+        />
+      )}
       <Input.TextArea
         aria-label="YAMLソース"
         value={draft}
         spellCheck={false}
         onChange={(e) => {
-          setDraft(e.target.value);
-          setChanged(true);
-          window.desktop?.dirty(true);
+          const next = e.target.value;
+          const isChanged = next !== readText();
+          setDraft(next);
+          setChanged(isChanged);
+          window.desktop?.dirty(isChanged || session.dirty);
         }}
         onBlur={apply}
         onKeyDown={(e) => {
@@ -255,6 +266,22 @@ function Workspace({
     window.desktop?.dirty(dirty);
   }, [dirty, revision]);
   useEffect(() => {
+    if (!buildOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (settings || editorSettings || closing || newOpen) return;
+      if (
+        document.querySelector(
+          ".ant-popover:not(.ant-popover-hidden), .ant-modal-wrap:not([style*='display: none'])",
+        )
+      )
+        return;
+      setBuildOpen(false);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [buildOpen, settings, editorSettings, closing, newOpen]);
+  useEffect(() => {
     const worker = new Worker(
       new URL("./core/validation-worker.ts", import.meta.url),
       { type: "module" },
@@ -380,6 +407,7 @@ function Workspace({
   async function save(scope: boolean | string = false, report = true) {
     // A queued Save All (including close confirmation) must observe the first
     // acknowledgement and then capture newer drafts, never silently skip them.
+    const waited = Boolean(savingRequest.current);
     while (savingRequest.current) await savingRequest.current;
     // A naming blur can open a new file. Choose the scope after that selection commits.
     flushSync(commitActive);
@@ -397,6 +425,15 @@ function Workspace({
             ? [currentSource.id]
             : [];
     if (ids && !ids.length) return;
+    if (waited) {
+      const stillDirty = ids
+        ? ids.some((id) => {
+            const s = current.snapshot.sources.find((item) => item.id === id);
+            return s ? session.dirtySource(s) : session.dirty;
+          })
+        : session.dirty;
+      if (!stillDirty) return;
+    }
     const request = (async () => {
       setSaving(true);
       try {
@@ -710,7 +747,7 @@ function Workspace({
   };
   const title =
     source?.data?.kind === "type" ? source.data.name : source?.data?.table;
-  const tabs = source?.data?.kind === "masterValue" ? [
+  const rawTabs = source?.data?.kind === "masterValue" ? [
     { key: "data", label: "値" }, { key: "relations", label: "定義設定" }, { key: "source", label: "ソース", icon: <CodeOutlined /> },
   ] :
     source?.data?.kind === "type"
@@ -724,6 +761,10 @@ function Workspace({
           { key: "relations", label: "キーと参照" },
           { key: "source", label: "ソース", icon: <CodeOutlined /> },
         ];
+  const tabs = source?.syntaxError
+    ? rawTabs.map((item) => ({ ...item, disabled: item.key !== "source" }))
+    : rawTabs;
+  const activeEditorTab = source?.syntaxError ? "source" : tab;
   return (
     <div className="application">
       <header className="titlebar">
@@ -882,7 +923,7 @@ function Workspace({
                       </div>
                       <Tabs
                         className="editor-tabs"
-                        activeKey={tab}
+                        activeKey={activeEditorTab}
                         onChange={(value) => {
                           commitActive();
                           setTab(value);
@@ -1142,12 +1183,26 @@ function Workspace({
         <Drawer
           title={
             <Space>
-              <RocketOutlined /> Build / Publish
+              <RocketOutlined aria-hidden="true" /> Build / Publish
             </Space>
           }
           size={570}
           open={buildOpen}
           onClose={() => setBuildOpen(false)}
+          afterOpenChange={(open) => {
+            if (!open) {
+              const active = document.activeElement;
+              if (
+                !active ||
+                active === document.body ||
+                active.closest(".ant-drawer:not(.ant-drawer-open)")
+              ) {
+                document
+                  .querySelector<HTMLElement>(".build-controls button")
+                  ?.focus({ preventScroll: true });
+              }
+            }
+          }}
         >
           <div className="build-panel">
             <Typography.Paragraph type="secondary">
@@ -1166,7 +1221,7 @@ function Workspace({
             <Button
               type="primary"
               size="large"
-              icon={<PlayCircleOutlined />}
+              icon={<PlayCircleOutlined aria-hidden="true" />}
               loading={building}
               disabled={publishing}
               onClick={build}
@@ -1257,7 +1312,7 @@ function Workspace({
                   <Button
                     block
                     size="large"
-                    icon={<RocketOutlined />}
+                    icon={<RocketOutlined aria-hidden="true" />}
                     loading={publishing}
                     disabled={
                       building ||
@@ -1269,7 +1324,7 @@ function Workspace({
                   </Button>
                 </Popconfirm>
                 <Button
-                  icon={<FolderOpenOutlined />}
+                  icon={<FolderOpenOutlined aria-hidden="true" />}
                   onClick={() =>
                     project && window.desktop.reveal(project.token, true)
                   }
@@ -1332,6 +1387,9 @@ export default function Root() {
         colorTextDescription: palette.muted,
         colorSplit: palette.line,
         colorPrimaryText: palette.accent,
+        colorLink: palette.accent,
+        colorLinkHover: palette.accent,
+        colorLinkActive: palette.accent,
         borderRadius: workbenchMetrics["radius-control"],
         fontFamily:
           '-apple-system, BlinkMacSystemFont, "Segoe UI", "Hiragino Sans", "Yu Gothic UI", "Noto Sans JP", sans-serif',

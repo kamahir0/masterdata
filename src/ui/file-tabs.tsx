@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   cloneElement,
@@ -176,6 +177,12 @@ function TabSlot({
   const node = useRef<HTMLDivElement>(null);
   const remove = useRef(safeToRemove);
   remove.current = safeToRemove;
+  useEffect(() => {
+    // AnimatePresence registers exiting keys in its parent useIsomorphicLayoutEffect
+    // (which runs after child useLayoutEffect). Calling safeToRemove here guarantees
+    // exitComplete already tracks this tab so reduced-motion exits unmount cleanly.
+    if (!present && noMotion) remove.current?.();
+  }, [present, noMotion]);
   useLayoutEffect(() => {
     const slot = node.current;
     if (!slot) return;
@@ -191,10 +198,7 @@ function TabSlot({
       return () => controls.stop();
     }
     controls.stop();
-    if (noMotion) {
-      remove.current?.();
-      return;
-    }
+    if (noMotion) return;
     // Auto-width measurement and compositor opacity used separate clocks.
     // One native animation keeps the departing tab visible while its space
     // collapses, even when the newly selected editor occupies the main thread.
@@ -229,6 +233,7 @@ function TabSlot({
     <motion.div
       ref={node}
       className="file-tab-slot"
+      style={noMotion && !present ? { display: "none" } : undefined}
       data-exiting-active={!present && selected ? "true" : undefined}
       inert={!present}
       aria-hidden={!present || undefined}

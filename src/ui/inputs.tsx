@@ -85,7 +85,7 @@ export function Entry({
         const next = e.target.value;
         latest.current.draft = next;
         setDraft(next);
-        window.desktop?.dirty(true);
+        window.desktop?.dirty(next !== text(value) || session.dirty);
       }}
       onBlur={() => {
         focused.current = false;
@@ -101,6 +101,8 @@ export function Entry({
             setDraft(original);
             window.desktop?.dirty(session.dirty);
           }
+        } else {
+          window.desktop?.dirty(session.dirty);
         }
         cancel.current = false;
       }}

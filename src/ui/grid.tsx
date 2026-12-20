@@ -156,6 +156,17 @@ export function GridEditor({
     (model?.offsets.get(row.source.id) ?? 0) + row.index;
   const [query, setQuery] = useState("");
   const deferred = useDeferredValue(query);
+  const [narrowGrid, setNarrowGrid] = useState(
+    () =>
+      typeof window !== "undefined" &&
+      window.matchMedia("(max-width: 820px)").matches,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 820px)");
+    const update = () => setNarrowGrid(mq.matches);
+    mq.addEventListener("change", update);
+    return () => mq.removeEventListener("change", update);
+  }, []);
   const [chosen, setChosen] = useState(
     source.data?.kind === "data" ? source.id : "all",
   );
@@ -682,7 +693,7 @@ export function GridEditor({
     },
     {
       key: "tags",
-      fixed: "left",
+      fixed: narrowGrid ? undefined : "left",
       onCell: metaCell,
       title: <span className="tag-heading">配布タグ</span>,
       width: 180,
@@ -708,7 +719,7 @@ export function GridEditor({
     },
     {
       key: "actions",
-      fixed: "left",
+      fixed: narrowGrid ? undefined : "left",
       onCell: metaCell,
       title: "",
       width: 48,
@@ -1308,6 +1319,17 @@ export function GridEditor({
             e.key === "Home" ? 0 : e.key === "End" ? columnCount - 1 : cell.col;
           setCell({ row, col, anchorRow: row, anchorCol: col });
           scrollCellIntoView(row, col);
+          return;
+        }
+        if (cell && e.key === "Tab" && rows.length && columnCount > 0) {
+          const flat = cell.row * columnCount + cell.col + (e.shiftKey ? -1 : 1);
+          if (flat >= 0 && flat < rows.length * columnCount) {
+            e.preventDefault();
+            const row = Math.floor(flat / columnCount);
+            const col = flat % columnCount;
+            setCell({ row, col, anchorRow: row, anchorCol: col });
+            scrollCellIntoView(row, col);
+          }
           return;
         }
         if (

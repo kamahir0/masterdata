@@ -4391,3 +4391,118 @@ test("OSのprefers-reduced-motion変更に動的追従し、ダークモード�
   expect(Number(match![2])).toBeLessThan(80);
   expect(Number(match![3])).toBeLessThan(80);
 });
+
+test("マージ前QA回帰: 動的書式Select/Switch/Flagsコントラスト・無変更blur dirty解除・構文エラータブ・Escape後Tab・保存連打コアレス・Build名", async () => {
+  // m-6: Buildボタンのアクセシブル名がアイコン混入なしの "Build" であること
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeVisible();
+
+  // M-2: 入力してBackspaceで元に戻してblurすると dirty が false へ戻ること
+  await page.evaluate(() => {
+    const log: boolean[] = [];
+    (window as any).__dirtyLog = log;
+    const orig = window.desktop.dirty;
+    window.desktop.dirty = (v: boolean) => {
+      log.push(v);
+      orig(v);
+    };
+  });
+  const msg = page.getByLabel("message 行1", { exact: true });
+  await msg.click();
+  await page.keyboard.type("X");
+  await page.keyboard.press("Backspace");
+  await msg.blur();
+  const dirtyLog = await page.evaluate(() => (window as any).__dirtyLog as boolean[]);
+  expect(dirtyLog.at(-1)).toBe(false);
+
+  // M-4: Escape後にTabで検索欄ではなく次のセルへ移動すること
+  await page.getByLabel("id 行1", { exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".data-cell.selected-cell")).toHaveAttribute("data-column-index", "1");
+
+  // m-2: 低速保存中の保存連打は不要な重複IPCを実行しない
+  let release!: () => void;
+  saveGate = new Promise<void>((r) => {
+    release = r;
+  });
+  await msg.fill("コアレス確認");
+  await msg.press("Enter");
+  await page.evaluate(() => {
+    (window as any).__command("save");
+    (window as any).__command("save");
+    (window as any).__command("save");
+  });
+  await expect.poll(() => calls.filter((c) => c === "save").length).toBe(1);
+  release();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
+  await page.waitForTimeout(200);
+  expect(calls.filter((c) => c === "save")).toHaveLength(1);
+  saveGate = undefined;
+
+  // M-3: YAML構文エラー時はソースタブがアクティブ固定され他タブが無効化・エラーバナー表示される
+  await page.getByRole("tab", { name: /ソース/ }).click();
+  const raw = page.getByLabel("YAMLソース", { exact: true });
+  await raw.fill("kind: schema\nfields: [unclosed");
+  await raw.blur();
+  await expect(page.getByText("YAML構文エラーのためソース表示になっています")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "データ", exact: true })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("tab", { name: /ソース/ })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "元に戻す", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "データ", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+
+  // M-1: ダークモードで背景色のみ動的書式(#EAF3F8)のEnum/Flags/Bool(False)セルが濃色文字で読めること
+  await page.evaluate(() => (window as any).__command("editor-settings"));
+  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
+  await settings.getByText("ダーク", { exact: true }).click();
+  await settings.locator(".ant-drawer-close").click();
+
+  await selectSource("schema");
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  await page.getByRole("button", { name: "テーブル書式を追加", exact: true }).click();
+  const rule = page.getByRole("dialog", { name: "テーブル書式の編集" });
+  await rule.getByLabel("テーブル書式の名前").fill("明背景テスト");
+  await rule.getByLabel("テーブル書式のコード").fill('return { backgroundColor: "#EAF3F8" };');
+  await rule.getByRole("button", { name: /^適\s*用$/ }).click();
+  await page.getByRole("tab", { name: "データ", exact: true }).click();
+  await expect(page.locator('.display-cell[data-fill="#EAF3F8"]').first()).toBeVisible();
+
+  // Enum(rarity)のテキスト色が濃色（r,g,b < 80）
+  const rarityColor = await page
+    .locator('[data-column-index="3"] .display-cell[data-fill="#EAF3F8"] .ant-select-content, [data-column-index="3"] .display-cell[data-fill="#EAF3F8"] .ant-select-selection-item')
+    .first()
+    .evaluate((el) => getComputedStyle(el).color);
+  const rm = rarityColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(rm).toBeTruthy();
+  expect(Math.max(Number(rm![1]), Number(rm![2]), Number(rm![3]))).toBeLessThan(80);
+
+  // Bool(False)のテキスト色が濃色
+  const uncheckedColor = await page
+    .locator('[data-column-index="4"] .display-cell[data-fill="#EAF3F8"] .ant-switch:not(.ant-switch-checked) .ant-switch-inner-unchecked')
+    .first()
+    .evaluate((el) => getComputedStyle(el).color);
+  const um = uncheckedColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(um).toBeTruthy();
+  expect(Math.max(Number(um![1]), Number(um![2]), Number(um![3]))).toBeLessThan(80);
+
+  // ビルドドロワーをEscapeで閉じた後にフォーカスが閉じたドロワーへ置き去りにならないこと
+  await page.getByRole("button", { name: "ビルドの操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "実行結果を表示" }).click();
+  await expect(page.getByRole("dialog", { name: "Build / Publish" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Build / Publish" })).toBeHidden();
+  const strandedInClosedDrawer = await page.evaluate(
+    () => Boolean(document.activeElement?.closest(".ant-drawer:not(.ant-drawer-open)")),
+  );
+  expect(strandedInClosedDrawer).toBe(false);
+
+  // モーションOFF時にプレビュータブの置換・タブ終了がinertなゾンビタブを残さず即座に破棄されること
+  await page.getByRole("button", { name: "モーション: ON", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+  await selectSource("rarity");
+  await selectSource("quest");
+  await expect(page.locator(".file-tab-slot[inert]")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "rarity", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "questを閉じる", exact: true }).click();
+  await expect(page.locator(".file-tab-slot[inert]")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "quest", exact: true })).toHaveCount(0);
+});

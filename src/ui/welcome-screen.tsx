@@ -124,13 +124,13 @@ export function WelcomeScreen({
           <div>rarity</div>
           <span>1001</span>
           <strong>銅の剣</strong>
-          <Tag color="blue">Common</Tag>
+          <span className="preview-tag"><Tag color="blue">Common</Tag></span>
           <span>2001</span>
           <strong>氷晶の剣</strong>
-          <Tag color="purple">Rare</Tag>
+          <span className="preview-tag"><Tag color="purple">Rare</Tag></span>
           <span>3001</span>
           <strong>夜明けの剣</strong>
-          <Tag color="gold">Epic</Tag>
+          <span className="preview-tag"><Tag color="gold">Epic</Tag></span>
         </div>
         <div className="preview-footer">
           <CheckCircleOutlined /> 外部キー参照・型定義・値の整合性を管理

@@ -171,7 +171,7 @@ export function WorkbenchToolbar({
           </Tooltip>
           <Space.Compact className="build-controls">
             <Button
-              icon={<PlayCircleOutlined />}
+              icon={<PlayCircleOutlined aria-hidden="true" />}
               loading={building}
               disabled={publishing}
               onClick={onBuild}

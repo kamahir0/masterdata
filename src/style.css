@@ -258,11 +258,28 @@ button:focus-visible,
   overflow-x: auto;
   overflow-y: hidden;
 }
+.scroll-tabs .file-tab-slot {
+  max-width: min(260px, calc(100% - 16px));
+}
+.scroll-tabs .file-tab-slot:not([inert]) .file-tab {
+  max-width: 100%;
+}
 .wrap-tabs {
   flex-wrap: wrap;
+  row-gap: 6px;
+  padding-top: 8px;
+  padding-bottom: 4px;
   overflow-y: auto;
   overflow-x: hidden;
   align-content: flex-start;
+}
+.wrap-tabs .file-tab {
+  border-radius: var(--radius-tab);
+  border-bottom: 1px solid transparent;
+}
+.wrap-tabs .file-tab[aria-selected="true"],
+.wrap-tabs .file-tab-slot[data-exiting-active] .file-tab {
+  border-color: var(--line);
 }
 .file-tab {
   display: flex;
@@ -364,16 +381,18 @@ button:focus-visible,
   align-items: center;
   gap: 6px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 .editor-title > .entry {
   font-size: 13px;
   font-weight: 600;
-  width: 170px;
+  width: clamp(160px, 24vw, 340px);
   min-width: 70px;
   padding: 3px 4px;
   border-color: transparent;
   background: transparent;
   box-shadow: none;
+  text-overflow: ellipsis;
 }
 .editor-title > .entry:hover {
   border-color: var(--line);
@@ -1259,9 +1278,12 @@ button:focus-visible,
   padding: 17px 0 12px;
 }
 .preview-grid > span,
-.preview-grid > strong,
-.preview-grid > .ant-tag {
+.preview-grid > strong {
   border-top: 1px solid var(--line);
+}
+.preview-grid .ant-tag {
+  font-size: 10px;
+  margin: 0;
 }
 .preview-grid > strong {
   font-size: 12px;
@@ -1278,11 +1300,6 @@ button:focus-visible,
   display: flex;
   align-items: center;
   font-variant-numeric: tabular-nums;
-}
-.preview-grid > .ant-tag {
-  font-size: 10px;
-  justify-self: start;
-  border-top: 0;
 }
 .preview-footer {
   height: 43px;
@@ -1496,7 +1513,7 @@ button:focus-visible,
     gap: 4px !important;
   }
   .editor-title > .entry {
-    width: 130px;
+    width: clamp(110px, 20vw, 200px);
   }
   .editor-title .ant-tag {
     margin-inline-end: 0;
@@ -1895,24 +1912,49 @@ button:focus-visible,
 .display-cell .value-control { flex: 1; }
 .display-cell[data-ink] :is(
   input,
+  .ant-select-content,
   .ant-select-content-value,
+  .ant-select-selection-item,
+  .ant-select-selection-item-content,
+  .ant-select-selection-item-remove,
+  .ant-select-placeholder,
   .ant-select-selection-placeholder,
+  .ant-select-suffix,
   .ant-select-arrow,
   .complex-value,
   .reference-label,
   .null-value,
+  .nullable-slot button,
+  .master-ref-trigger,
   .master-ref-chip,
-  .master-ref-chip-key
+  .master-ref-chip.is-broken,
+  .master-ref-chip-value,
+  .master-ref-chip-key,
+  .master-ref-chip .ant-btn-icon
 ) {
   color: var(--display-color) !important;
   transition: none;
 }
-.display-cell[data-ink] .master-ref-chip {
+.display-cell[data-ink] :is(.ant-select-selection-item, .master-ref-chip) {
+  background: color-mix(in srgb, var(--display-color) 12%, transparent) !important;
   border-color: color-mix(in srgb, var(--display-color) 32%, transparent) !important;
 }
+.display-cell[data-ink] .master-ref-chip.is-broken {
+  border-color: var(--danger-fill) !important;
+  background: color-mix(in srgb, var(--danger-fill) 14%, transparent) !important;
+}
+.display-cell[data-ink] .ant-switch:not(.ant-switch-checked) {
+  background: color-mix(in srgb, var(--display-color) 26%, transparent) !important;
+}
+.display-cell[data-ink] .ant-switch:not(.ant-switch-checked) .ant-switch-inner-unchecked {
+  color: var(--display-color) !important;
+}
 .display-cell[data-fill] :is(.entry, .ant-select, .complex-value, .null-value) { background-color: transparent; }
-.display-cell[data-weight] :is(input, button, .ant-select-content-value) { font-weight: var(--display-weight); }
-.display-cell[data-italic] :is(input, button, .ant-select-content-value) { font-style: var(--display-font); }
+.display-cell[data-weight] :is(input, button, .ant-select-content-value, .ant-select-selection-item) { font-weight: var(--display-weight); }
+.display-cell[data-italic] :is(input, button, .ant-select-content-value, .ant-select-selection-item) { font-style: var(--display-font); }
+.data-grid .ant-table-fix-start-shadow-show .ant-table-cell-fix-start-shadow {
+  box-shadow: inset -1px 0 0 var(--line);
+}
 .display-text { overflow: hidden; text-overflow: ellipsis; white-space: pre; }
 .display-error { cursor: pointer; font-weight: bold; color: var(--danger); background: transparent; border: 0; }
 .column-badges button { font: inherit; color: var(--muted); cursor: pointer; background: transparent; border: 0; }

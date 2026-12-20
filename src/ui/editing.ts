@@ -160,12 +160,20 @@ export function useEditing(
           layer.dataset.exitKey = node.dataset.motionOwner ?? keyOf(node);
           const left = Math.max(box.left, clip.left),
             top = Math.max(box.top, clip.top);
+          const resolveBackground = (start: HTMLElement) => {
+            for (let el: HTMLElement | null = start; el; el = el.parentElement) {
+              const bg = getComputedStyle(el).backgroundColor;
+              if (bg && bg !== "transparent" && bg !== "rgba(0, 0, 0, 0)")
+                return bg;
+            }
+            return getComputedStyle(host).getPropertyValue("--surface");
+          };
           Object.assign(layer.style, {
             position: "fixed",
             pointerEvents: "none",
             overflow: "hidden",
             zIndex: "1100",
-            background: getComputedStyle(host).getPropertyValue("--surface"),
+            background: resolveBackground(visual),
             left: `${left}px`,
             top: `${top}px`,
             width: `${Math.min(box.right, clip.right) - left}px`,

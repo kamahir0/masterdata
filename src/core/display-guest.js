@@ -91,10 +91,12 @@
   }
   const table = Object.freeze({ rows, group, sumBy });
   const stringify = JSON.stringify;
+  const create = Object.create;
   const keys = Object.keys;
   const has = Object.hasOwn;
   const array = Array.isArray;
   const proto = Object.getPrototypeOf;
+  const toStr = String;
   const plain = (value) =>
     value !== null &&
     typeof value === "object" &&
@@ -110,12 +112,12 @@
       '"use strict";\n' + source,
     );
   } catch (e) {
-    return "構文エラー: " + String(e.message).slice(0, 240);
+    return "構文エラー: " + toStr(e.message).slice(0, 240);
   }
   return (rowIndex, columnIndex) => {
     try {
       const value = evaluate(rows[rowIndex], table, columns[columnIndex]);
-      const out = Object.create(null);
+      const out = create(null);
       let style;
       if (kind === "function") {
         if (
@@ -137,7 +139,7 @@
       if (style !== undefined || kind === "rule") {
         if (!plain(style) || typeof style.then === "function")
           throw "書式オブジェクトを返してください";
-        const clean = Object.create(null);
+        const clean = create(null);
         for (const key of keys(style)) {
           const attr = style[key];
           if (key === "bold" || key === "italic") {
@@ -153,10 +155,16 @@
       }
       return stringify(out);
     } catch (error) {
-      const out = Object.create(null);
-      out.error = String(error).slice(0, 240);
+      const out = create(null);
+      let message = "評価エラー";
+      let name = "";
+      try {
+        message = toStr(error).slice(0, 240);
+        name = typeof error?.name === "string" ? error.name : "";
+      } catch {}
+      out.error = message;
       if (
-        error?.name === "InternalError" &&
+        name === "InternalError" &&
         /out of memory|stack overflow/i.test(out.error)
       )
         out.resourceLimit = true;

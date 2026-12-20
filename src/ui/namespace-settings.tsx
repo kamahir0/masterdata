@@ -27,7 +27,15 @@ export function NamespaceSettings({ snapshot }: { snapshot: Snapshot }) {
         ...snapshot.sources.map((s) => sourceFolder(s.path)),
       ].flatMap(folderChain),
     ),
-  ].sort();
+  ].sort((a, b) => {
+    const pa = a.split("/");
+    const pb = b.split("/");
+    const len = Math.min(pa.length, pb.length);
+    for (let i = 0; i < len; i++) {
+      if (pa[i] !== pb[i]) return pa[i].localeCompare(pb[i]);
+    }
+    return pa.length - pb.length;
+  });
   const needle = query.trim().toLowerCase();
   const visible = needle
     ? folders.filter((path) => path.toLowerCase().includes(needle))

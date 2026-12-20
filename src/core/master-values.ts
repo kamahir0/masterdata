@@ -1,3 +1,4 @@
+import { generatedName } from "./namespaces";
 import {
   fieldsOf,
   isObject,
@@ -166,16 +167,6 @@ export function resolveMasterValues(input: Snapshot) {
   const definitions = input.sources.filter(isMaster);
   const byDefinition = masterItemLookup(input);
   const schemas = new Map(tables(input).map((t) => [t.name, t]));
-  const generatedName = (s: Source) =>
-    s.data?.kind === "type"
-      ? String(s.data.name)
-      : String(
-          (typeof s.data?.csharpName === "string" && s.data.csharpName) ||
-            String(s.data?.table ?? "").replace(
-              /(^|[-_ ])([A-Za-z])/g,
-              (_, __, c) => c.toUpperCase(),
-            ),
-        );
   const declarations = input.sources.filter((s) =>
     ["schema", "masterValue", "type"].includes(s.data?.kind),
   );

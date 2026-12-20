@@ -16,11 +16,14 @@ import {
 } from "./types";
 import { primitiveOf, inProfile } from "./schema";
 import {
+  generatedName,
+  publicName,
+  validSegment,
   effectiveNamespace,
   namespaceError,
   sourceFolder,
 } from "./namespaces";
-import { resolveMasterValues } from "./master-values";
+import { isMaster, resolveMasterValues } from "./master-values";
 const ranges: Record<string, [bigint, bigint]> = {
   int: [-2147483648n, 2147483647n],
   uint: [0n, 4294967295n],
@@ -29,10 +32,13 @@ const ranges: Record<string, [bigint, bigint]> = {
 };
 export const fingerprint = (value: Data): string =>
   JSON.stringify(value, (_, v) =>
-    typeof v === "bigint" ? { $integer: String(v) } : v,
+    typeof v === "bigint" || Number.isSafeInteger(v) ? { $integer: String(v) } : v,
   );
 export function validate(input: Snapshot, profile = ""): Problem[] {
-  const { snapshot, problems } = resolveMasterValues(profile ? inProfile(input, profile) : input);
+  const indices = new Map<string, number[]>();
+  const masters = new Set(input.sources.filter(isMaster).map((s) => s.id));
+  const generated = new Map<string, Source>();
+  const { snapshot, problems } = resolveMasterValues(profile ? inProfile(input, profile, indices) : input);
   const add = (
     source: Source,
     path: (string | number)[],
@@ -43,7 +49,7 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
       problems.push({ source: source.id, path, message, code });
   };
   const validIdentifier = (name: unknown) =>
-    typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+    typeof name === "string" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(name) && validSegment(name);
   const allTables = tables(snapshot);
   const allTypes = typeSources(snapshot);
   const names = new Map<string, Source>();
@@ -99,32 +105,37 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
         : source.data.kind === "type"
           ? source.data.name
           : null;
-    if (name !== null) {
+    if (["schema", "type"].includes(source.data.kind)) {
       if (!name || typeof name !== "string")
         add(source, [], "名前を入力してください。", "NAME");
       else if (names.has(`${source.data.kind}:${name}`))
         add(source, [], `名前「${name}」が重複しています。`, "NAME");
       names.set(`${source.data.kind}:${name}`, source);
-      const generatedName =
-        source.data.kind === "schema"
-          ? source.data.csharpName ||
-            String(name).replace(
-              /(^|[-_ ])([a-zA-Z])/g,
-              (_: string, __: string, c: string) => c.toUpperCase(),
-            )
-          : name;
-      if (!validIdentifier(generatedName))
+      const owner = generatedName(source);
+      const folded = owner.toLowerCase();
+      if (["memorydatabase", "databasebuilder", "mastermemoryresolver",
+        "mastervaluedatabase", "memorydatabasemastervalueextensions", "mastermemory.options"].includes(folded))
+        add(source, [], `${source.path} の生成名「${owner}」は予約されています。`, "NAME");
+      const other = generated.get(folded);
+      if (other) {
+        const message = `生成するC#名またはファイル名「${owner}.g.cs」が重複しています（${other.path}、${source.path}）。`;
+        add(other, [], message, "NAME");
+        add(source, [], message, "NAME");
+      } else generated.set(folded, source);
+      if (source.data.kind === "schema" && source.data.csharpName != null && typeof source.data.csharpName !== "string")
+        add(source, ["csharpName"], "C#名には文字列を指定してください。", "NAME");
+      if (!validIdentifier(owner))
         add(
           source,
           [],
           "生成する型名は英字・数字・_で指定してください。",
           "NAME",
         );
-      else if (namespaceSegments.has(String(generatedName)))
+      else if (namespaceSegments.has(String(owner)))
         add(
           source,
           [],
-          `型名「${generatedName}」が名前空間のフォルダ名と重複しています。C#の型名またはフォルダ名を変更するか、フォルダの名前空間反映をOFFにしてください。`,
+          `型名「${owner}」が名前空間のフォルダ名と重複しています。C#の型名またはフォルダ名を変更するか、フォルダの名前空間反映をOFFにしてください。`,
           "NAMESPACE",
         );
     }
@@ -178,7 +189,7 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
         add(source, path, "真偽値を選択してください。");
       return;
     }
-    if (primitive in ranges) {
+    if (Object.hasOwn(ranges, primitive)) {
       try {
         if (
           (typeof value !== "bigint" && typeof value !== "number") ||
@@ -253,6 +264,8 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
   for (const source of [...allTables.map((t) => t.source), ...allTypes]) {
     const fields = fieldsOf(source);
     const names = new Set<string>();
+    const owner = generatedName(source);
+    const members = new Set([owner]);
     const keys = new Set<number>();
     const container = source.data.custom ? ["custom", "fields"] : ["fields"];
     fields.forEach((field, i) => {
@@ -263,7 +276,11 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           "項目名が空か重複しています。",
           "FIELD",
         );
-      if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(field.name ?? ""))
+      const property = masters.has(source.id) ? field.name : publicName(field.name);
+      if (!validIdentifier(property) || members.has(property))
+        add(source, [...container, i, "name"], `生成プロパティ「${property}」が不正または型名・他のメンバーと重複しています。`, "FIELD");
+      members.add(property);
+      if (!validIdentifier(field.name))
         add(
           source,
           [...container, i, "name"],
@@ -271,12 +288,13 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           "FIELD",
         );
       names.add(field.name);
-      const key = Number(field.key ?? i);
-      if (!Number.isSafeInteger(key) || key < 0 || keys.has(key))
+      const raw = field.key === undefined ? i : field.key;
+      const key = typeof raw === "bigint" ? Number(raw) : raw;
+      if (!Number.isSafeInteger(key) || key < 0 || key > 2147483647 || keys.has(key))
         add(
           source,
           [...container, i, "key"],
-          "シリアライズ番号は重複しない0以上の整数にしてください。",
+          "シリアライズ番号は重複しない0以上のInt32整数にしてください。",
           "KEY",
         );
       keys.add(key);
@@ -288,7 +306,16 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           "TYPE",
         );
     });
+    list(source.data.references).forEach((ref, i) => {
+      const method = typeof ref?.csharpName === "string" && ref.csharpName ||
+        `Get${publicName(typeof ref?.name === "string" ? ref.name : "")}`;
+      if (members.has(method))
+        add(source, ["references", i], `生成メソッド「${method}」が型名・他のメンバーと重複しています。`, "NAME");
+      members.add(method);
+    });
     const kind = typeKind(source);
+    if (kind === "valueObject" && ["Value", "ToString", "Equals", "GetHashCode", "CompareTo"].includes(owner))
+      add(source, ["name"], `型名「${owner}」がValueObjectの生成メンバーと重複しています。`, "NAME");
     if (
       source.data.kind === "type" &&
       ["enum", "flags", "custom", "valueObject"].filter((k) => source.data[k])
@@ -327,7 +354,7 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           continue;
         }
         if (
-          !/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(m.name ?? "") ||
+          !validIdentifier(m.name) || m.name === owner || m.name === "value__" ||
           memberNames.has(m.name)
         )
           add(
@@ -337,17 +364,14 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
             "ENUM",
           );
         memberNames.add(m.name);
-        if (memberValues.has(String(m.value)))
-          add(
-            source,
-            [kind, "members", i],
-            "候補の数値が重複しています。",
-            "ENUM",
-          );
-        memberValues.add(String(m.value));
         const range = ranges[def.underlying ?? "int"];
         try {
+          if (typeof m.value !== "bigint" && !Number.isSafeInteger(m.value) &&
+              !(typeof m.value === "string" && /^[+-]?\d+$/.test(m.value.trim()))) throw 0;
           const n = BigInt(m.value);
+          if (memberValues.has(n))
+            add(source, [kind, "members", i], "候補の数値が重複しています。", "ENUM");
+          memberValues.add(n);
           if (!range || n < range[0] || n > range[1]) throw 0;
           const width =
             def.underlying === "long" || def.underlying === "ulong" ? 64n : 32n;
@@ -390,17 +414,27 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
       );
   }
   // Type cycles are diagnosed independently of current records, so empty tables cannot hide invalid definitions.
-  function visit(name: string, stack: Set<string>, origin: Source) {
-    if (stack.has(name)) {
-      add(origin, [], `型「${name}」の循環があります。`, "CYCLE");
-      return;
-    }
+  const visiting = new Set<string>();
+  const cleared = new Set<string>();
+  const cyclic = new Map<string, string>();
+  function visit(name: string): string | undefined {
+    if (cleared.has(name)) return;
+    if (visiting.has(name)) return name;
+    if (cyclic.has(name)) return cyclic.get(name);
     const source = typeSource(snapshot, name);
     if (!source?.data.custom) return;
-    const next = new Set(stack).add(name);
-    fieldsOf(source).forEach((f) => visit(f.type, next, origin));
+    visiting.add(name);
+    let cycle: string | undefined;
+    for (const f of fieldsOf(source)) cycle ??= visit(f.type);
+    visiting.delete(name);
+    if (cycle !== undefined) cyclic.set(name, cycle);
+    else cleared.add(name);
+    return cycle;
   }
-  allTypes.forEach((s) => visit(String(s.data.name), new Set(), s));
+  for (const s of allTypes) {
+    const cycle = visit(String(s.data.name));
+    if (cycle !== undefined) add(s, [], `型「${cycle}」の循環があります。`, "CYCLE");
+  }
   for (const table of allTables) {
     const rows: { source: Source; row: Data; index: number }[] = [];
     for (const source of table.sources) {
@@ -530,6 +564,12 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
         );
         continue;
       }
+      const own = ownFields.map((n) => table.fields.find((f) => f.name === n)!);
+      if (own.some((f) => f.array || !!f.nullable !== !!own[0].nullable) ||
+          targetFields.some((n) => target.fields.some((f) => f.name === n && f.array))) {
+        add(table.source, referencePath, "配列は参照キーにできません。複合参照のnullableは全項目で揃えてください。", "REFERENCE");
+        continue;
+      }
       if (
         ownFields.some(
           (n: string, i: number) =>
@@ -575,6 +615,10 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
           );
       }
     }
+  }
+  for (const { path, source } of problems) {
+    if (path[0] === "records" && typeof path[1] === "number")
+      path[1] = indices.get(source)?.[path[1]] ?? path[1];
   }
   return problems;
 }

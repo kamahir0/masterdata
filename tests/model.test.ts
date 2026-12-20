@@ -6,7 +6,7 @@ import path from "node:path";
 import { loadWorkspace, saveWorkspace } from "../desktop/files";
 import { Session } from "../src/core/session";
 import { validate } from "../src/core/validation";
-import { tables, fieldsOf } from "../src/core/types";
+import { defaultConfig, tables, fieldsOf } from "../src/core/types";
 import { defaultValue, flagsChange } from "../src/core/schema";
 import { serialize, parseSource } from "../src/core/yaml";
 async function sample() {
@@ -770,6 +770,146 @@ test("folder rename and delete track namespace folder settings with Undo, while 
       validate(s.state.snapshot).filter((p) => p.code === "NAMESPACE"),
       [],
     );
+  } finally {
+    await fs.rm(root, { recursive: true });
+  }
+});
+
+test("YAML sequence comments and quotes follow identity through deletion and reorder", () => {
+  const source = parseSource(
+    "rows.yaml",
+    "records:\n  - id: 1 # 初級\n    text: 'one'\n  - id: 2 # 上級\n    text: \"two\"\n",
+  );
+  source.data.records.reverse();
+  source.data.records[0].text = "edited";
+  const reordered = serialize(source);
+  assert.match(
+    reordered,
+    /id: 2 # 上級\n    text: "edited"[\s\S]*id: 1 # 初級/,
+  );
+  source.data.records.pop();
+  assert.match(serialize(source), /id: 2 # 上級/);
+  assert.doesNotMatch(serialize(source), /初級/);
+  const values = parseSource("tags.yaml", "- one # first\n- two # second\n");
+  values.data.shift();
+  assert.equal(serialize(values), "- two # second\n");
+});
+
+test("YAML patches BigInt keys in place and treats prototype names as own fields only", () => {
+  const source = parseSource(
+    "keys.yaml",
+    "1: old # first\ntoString: removed\nconstructor: removed\nvalueOf: removed\n__proto__: retained\n",
+  );
+  source.data = { "1": "new", ["__proto__"]: "retained" };
+  const result = serialize(source);
+  assert.equal(result, "1: new # first\n__proto__: retained\n");
+  const roundTrip = parseSource("keys.yaml", result);
+  assert.equal(roundTrip.syntaxError, undefined);
+  assert.deepEqual(roundTrip.data, source.data);
+  assert.equal(Object.getPrototypeOf(roundTrip.data), Object.prototype);
+});
+
+test("validate memoizes deep non-cyclic custom DAGs in O(V+E) and keeps shared cycle diagnostics", () => {
+  const depth = 24;
+  const sources = [
+    parseSource(
+      "types/T0.yaml",
+      "kind: type\nname: T0\ncustom:\n  fields:\n    - { name: a, key: 0, type: int }\n    - { name: b, key: 1, type: int }\n",
+    ),
+  ];
+  for (let i = 1; i <= depth; i++) {
+    sources.push(
+      parseSource(
+        `types/T${i}.yaml`,
+        `kind: type\nname: T${i}\ncustom:\n  fields:\n    - { name: left, key: 0, type: T${i - 1} }\n    - { name: right, key: 1, type: T${i - 1} }\n`,
+      ),
+    );
+  }
+  const start = performance.now();
+  const problems = validate({ sources, folders: [], config: defaultConfig() });
+  const elapsed = performance.now() - start;
+  assert.deepEqual(problems, []);
+  assert.ok(elapsed < 500, `DAG validation took too long: ${elapsed}ms`);
+
+  const cycleSources = [
+    parseSource("types/A.yaml", "kind: type\nname: A\ncustom:\n  fields: [{ name: b, key: 0, type: B }]\n"),
+    parseSource("types/B.yaml", "kind: type\nname: B\ncustom:\n  fields: [{ name: a, key: 0, type: A }]\n"),
+    parseSource("types/C.yaml", "kind: type\nname: C\ncustom:\n  fields: [{ name: a, key: 0, type: A }]\n"),
+  ];
+  const cycleProblems = validate({ sources: cycleSources, folders: [], config: defaultConfig() });
+  for (const s of cycleSources) {
+    assert.ok(cycleProblems.some((p) => p.source === s.id && p.code === "CYCLE"));
+  }
+});
+
+test("TS validation matches Rust parity: profiles keep masterValue and original row index, C# names/keys/FKs checked", () => {
+  const config = {
+    ...defaultConfig(),
+    profiles: { prod: { include: ["prod"], exclude: [] } },
+  };
+  const master = parseSource(
+    "limits.yaml",
+    "kind: masterValue\ntable: Limits\nkeyMode: number\nfields: [{ name: Max, key: 1, valueKey: 1, type: int }]\nrecords: [{ Max: 5 }]\n",
+  );
+  const schema = parseSource(
+    "items.yaml",
+    `kind: schema
+table: item
+fields:
+  - { name: id, key: 0, type: int }
+  - { name: limit, key: 1, type: int }
+primaryKey: { fields: [id] }
+records:
+  - { id: 1, limit: 1 }
+  - { id: 2, limit: { $masterValue: { definition: Limits, key: 1 } }, $tags: [prod] }
+  - { id: 3, limit: "bad", $tags: [prod] }
+`,
+  );
+  const profileProblems = validate({ sources: [master, schema], folders: [], config }, "prod");
+  assert.equal(profileProblems.length, 1);
+  assert.deepEqual(profileProblems[0].path, ["records", 2, "limit"]);
+
+  const clashTable = parseSource(
+    "enemy.yaml",
+    `kind: schema
+table: enemy
+fields:
+  - { name: id, key: 0, type: int }
+  - { name: class, key: 1, type: int }
+  - { name: foo_bar, key: 2, type: int }
+  - { name: fooBar, key: 3, type: int }
+  - { name: arrRef, key: 4, type: int, array: true }
+primaryKey: { fields: [id] }
+references:
+  - { name: BadRef, fields: [arrRef], target: { table: enemy, fields: [id] } }
+records: []
+`,
+  );
+  const clashType = parseSource(
+    "types/Enemy.yaml",
+    "kind: type\nname: Enemy\nenum:\n  underlying: int\n  members:\n    - { name: A, value: '' }\n",
+  );
+  const clashProblems = validate({ sources: [clashTable, clashType], folders: [], config: defaultConfig() });
+  assert.ok(clashProblems.some((p) => p.code === "NAME" && p.message.includes("Enemy.g.cs")));
+  assert.ok(clashProblems.some((p) => p.source === clashTable.id && p.path.includes("name") && p.code === "FIELD"));
+  assert.ok(clashProblems.some((p) => p.source === clashTable.id && p.code === "REFERENCE"));
+  assert.ok(clashProblems.some((p) => p.source === clashType.id && p.code === "ENUM"));
+});
+
+test("session checks Windows reserved names/extensions and allows single-file save after delete+recreate", async () => {
+  const { project, root } = await sample();
+  try {
+    const s = new Session();
+    s.load(project);
+    assert.throws(() => s.create({ id: "x", path: "CON.yaml", data: {} }), /使用できない/);
+    assert.throws(() => s.create({ id: "y", path: "notes.txt", data: {} }), /\.yaml/);
+    const existing = project.snapshot.sources.find((src) => src.path === "announcements/announcement.yaml")!;
+    s.remove([existing.path]);
+    const replacement = { ...existing, id: "replacement-id", data: structuredClone(existing.data) };
+    s.create(replacement);
+    const files = s.files([replacement.id]);
+    assert.equal(files.filter((f) => f.path === replacement.path).length, 1);
+    assert.equal(files.find((f) => f.path === replacement.path)?.id, replacement.id);
   } finally {
     await fs.rm(root, { recursive: true });
   }

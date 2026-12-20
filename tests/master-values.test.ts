@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Session } from "../src/core/session";
 import { defaultConfig, tables } from "../src/core/types";
+import { recordAllocator } from "../src/core/schema";
 import {
   masterCellText,
   masterItemLookup,
@@ -155,4 +156,68 @@ records: [{MasterValueRowId: 1}]`,
       (p) => p.code === "MASTER_VALUE" && p.message.includes("MasterValueRowId"),
     ),
   );
+});
+
+test("参照中のマスター値キー衝突は参照を誤統合せず拒否し、一意キーへの変更で参照関係を保つ", () => {
+  const master = parseSource(
+    "limits.yaml",
+    `kind: masterValue
+table: Limits
+keyMode: number
+fields:
+  - {name: Normal, key: 1, valueKey: 1, type: string}
+  - {name: Urgent, key: 2, valueKey: 2, type: string}
+records:
+  - {Normal: 通常の案内, Urgent: 緊急の案内}`,
+  );
+  const ann = parseSource(
+    "ann.yaml",
+    `kind: schema
+table: Ann
+fields:
+  - {name: id, key: 0, type: int}
+  - {name: msg, key: 1, type: string}
+primaryKey: {fields: [id]}
+records:
+  - {id: 1, msg: {$masterValue: {definition: Limits, key: 1}}}
+  - {id: 2, msg: {$masterValue: {definition: Limits, key: 2}}}`,
+  );
+  const session = new Session();
+  session.load({
+    root: "",
+    token: "",
+    saved: [],
+    configText: "",
+    snapshot: { sources: [master, ann], folders: [], config: defaultConfig() },
+  });
+  assert.throws(() => session.renameMaster(master.id, "Limits", 0, 2n), /重複/);
+  session.renameMaster(master.id, "Limits", 0, 3n);
+  const keys = session.state.snapshot.sources[1].data.records.map(
+    (r: any) => r.msg.$masterValue.key,
+  );
+  assert.deepEqual(keys, [3n, 2n]);
+  assert.deepEqual(validate(session.state.snapshot), []);
+});
+
+test("recordAllocator は主キーのマスター値参照を実値で解決して重複採番を防ぐ", () => {
+  const master = parseSource(
+    "defaults.yaml",
+    `kind: masterValue
+table: Defaults
+keyMode: number
+fields: [{name: BaseId, key: 1, valueKey: 1, type: int}]
+records: [{BaseId: 0}]`,
+  );
+  const stage = parseSource(
+    "stage.yaml",
+    `kind: schema
+table: Stage
+fields: [{name: id, key: 0, type: int}, {name: name, key: 1, type: string}]
+primaryKey: {fields: [id]}
+records: [{id: {$masterValue: {definition: Defaults, key: 1}}, name: Start}]`,
+  );
+  const snapshot = { sources: [master, stage], folders: [], config: defaultConfig() };
+  const alloc = recordAllocator(snapshot, tables(snapshot)[0]);
+  const added = alloc();
+  assert.equal(added.id, 1n);
 });

@@ -131,3 +131,85 @@ test("native GUI sidecar failure rolls canonical files back and leaves memory ed
     await fs.rm(root, { recursive: true, force: true });
   }
 });
+
+test("case-only saves preserve paired YAML and view, rejecting folded name collisions", async (t) => {
+  const { root, workspace, project, request, view, schema } =
+    await viewWorkspace();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const req = request();
+  req.files = req.files.map((f) => ({
+    ...f,
+    path: f.path.replace("schema.yaml", "Schema.yaml"),
+  }));
+  await saveWorkspace(workspace, req);
+  const dir = path.join(root, "sources/arbitrary");
+  assert.deepEqual((await fs.readdir(dir)).sort(), [
+    "Schema.yaml",
+    "Schema.yaml.view",
+  ]);
+  assert.equal(
+    await fs.readFile(path.join(dir, "Schema.yaml"), "utf8"),
+    schema,
+  );
+  assert.equal(
+    await fs.readFile(path.join(dir, "Schema.yaml.view"), "utf8"),
+    view,
+  );
+  await assert.rejects(
+    saveWorkspace(workspace, {
+      ...req,
+      files: [
+        ...req.files,
+        { id: "new", path: "arbitrary/schema.yaml", text: "bad" },
+      ],
+    }),
+    /重複/,
+  );
+  assert.equal(workspace.baseline.length, project.saved.length);
+});
+
+test("ordinary move writes destination before removal, and failed rename cleans temporary files", async (t) => {
+  const { root, workspace, session, current, request, schema } =
+    await viewWorkspace();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const dir = path.join(root, "sources/arbitrary");
+  const rename = fs.rename;
+  session.move(current().path, "arbitrary/new.yaml");
+  let originalPresent = false;
+  try {
+    fs.rename = (async (from: any, to: any) => {
+      if (String(to).endsWith("new.yaml")) {
+        originalPresent =
+          (await fs.readFile(path.join(dir, "schema.yaml"), "utf8")) === schema;
+        throw new Error("injected");
+      }
+      return rename(from, to);
+    }) as typeof fs.rename;
+    await assert.rejects(saveWorkspace(workspace, request()), /injected/);
+  } finally {
+    fs.rename = rename;
+  }
+  assert(originalPresent);
+  assert.deepEqual((await fs.readdir(dir)).sort(), [
+    "schema.yaml",
+    "schema.yaml.view",
+  ]);
+});
+
+test("Finder metadata is backed up, while an unrecognized .DS_Store still prevents deletion", async (t) => {
+  const { root, workspace, request } = await viewWorkspace();
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, "sources/arbitrary/.DS_Store");
+  const req = { ...request(), folders: [], files: [] };
+  await fs.writeFile(file, "user data");
+  await assert.rejects(saveWorkspace(workspace, req), /保存対象外/);
+  const metadata = Buffer.from("0000000142756431ff", "hex");
+  await fs.writeFile(file, metadata);
+  await saveWorkspace(workspace, req);
+  assert.deepEqual(await fs.readdir(path.join(root, "sources")), []);
+  const tx = path.join(root, ".masterdata/transactions");
+  assert.deepEqual(
+    await fs.readFile(path.join(tx, (await fs.readdir(tx))[0], "0.DS_Store")),
+    metadata,
+  );
+});

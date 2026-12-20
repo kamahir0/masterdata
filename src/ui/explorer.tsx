@@ -290,8 +290,18 @@ export function Explorer({
       ].join("/");
       if (edit.creation) {
         const item = edit.creation.item;
-        session.create(typeof item === "string" ? path : item.data?.kind === "masterValue"
-          ? { ...item, path, data: { ...item.data, table: edit.value } } : { ...item, path });
+        let created: Source | string = path;
+        if (typeof item !== "string") {
+          const kind = item.data?.kind;
+          const nextData =
+            kind === "masterValue" || kind === "schema"
+              ? { ...item.data, table: edit.value }
+              : kind === "type" && /^[A-Za-z_][A-Za-z0-9_]*$/.test(edit.value)
+                ? { ...item.data, name: edit.value }
+                : item.data;
+          created = { ...item, path, data: nextData };
+        }
+        session.create(created);
         setKeys([typeof item === "string" ? `folder:${path}` : item.id]);
         if (typeof item !== "string") onSelect(item.id, true);
       } else movePath(edit.path, path);
@@ -537,11 +547,16 @@ export function Explorer({
       });
     return withGuides(build(""));
   }, [allPaths, search, renaming, snapshot, saved]);
+  const preserveMulti = useRef(false);
   useEffect(() => {
     if (!active) return;
     const source = snapshot.sources.find((s) => s.id === active);
     if (!source) return;
-    setKeys([active]);
+    if (preserveMulti.current) {
+      preserveMulti.current = false;
+    } else {
+      setKeys([active]);
+    }
     const parts = source.path.split("/");
     parts.pop();
     setExpanded((old) => [
@@ -668,11 +683,8 @@ export function Explorer({
                 (event.target as HTMLElement).closest("input, .ant-dropdown")
               )
                 return;
-              setKeys(
-                event.ctrlKey || event.metaKey || event.shiftKey
-                  ? selected
-                  : [info.node.key],
-              );
+              const multi = event.ctrlKey || event.metaKey || event.shiftKey;
+              setKeys(multi ? selected : [info.node.key]);
               const key = String(info.node.key);
               if (key.startsWith("folder:")) {
                 setExpanded((old) =>
@@ -680,7 +692,10 @@ export function Explorer({
                     ? old.filter((k) => k !== key)
                     : [...old, key],
                 );
-              } else onSelect(key);
+              } else {
+                preserveMulti.current = multi && selected.length > 1;
+                onSelect(key);
+              }
             }}
           />
         ) : (

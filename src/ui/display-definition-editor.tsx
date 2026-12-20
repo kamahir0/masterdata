@@ -325,7 +325,7 @@ export function DisplayDefinitionEditor({ source }: { source: Source }) {
                 <div className="definition-add">
                   <Button
                     type="dashed"
-                    icon={<PlusOutlined />}
+                    icon={<PlusOutlined aria-hidden />}
                     onClick={() => edit(key, rows.length, true)}
                   >
                     {title}を追加

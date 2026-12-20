@@ -170,7 +170,15 @@ export function FieldEditor({
                   value={f.key ?? i}
                   label={`項目${i + 1}の番号`}
                   numeric
-                  onCommit={(v) => set(i, { ...f, key: Number(v) })}
+                  onCommit={(v) => {
+                    const trimmed = v.trim();
+                    if (!/^\d+$/.test(trimmed))
+                      throw new Error("シリアライズ番号は0以上の整数を入力してください。");
+                    const n = Number(trimmed);
+                    if (!Number.isSafeInteger(n) || n > 2147483647)
+                      throw new Error("シリアライズ番号は0〜2147483647の整数を入力してください。");
+                    set(i, { ...f, key: n });
+                  }}
                 />
               ),
             },

@@ -23,6 +23,7 @@ import {
   ExportOutlined,
 } from "@ant-design/icons";
 import {
+  useEffect,
   useMemo,
   useRef,
   useLayoutEffect,
@@ -51,6 +52,7 @@ import {
 } from "../core/master-values";
 import { Entry, parseInput, TypeSelect, ValueControl } from "./inputs";
 import { ModifierButtons } from "./fields";
+import { useEditing } from "./editing";
 import { usePointerSort } from "./sortable";
 import type { Cursor } from "./nested";
 
@@ -109,7 +111,7 @@ export function MasterValueEditor({
 }: {
   source: Source;
   snapshot: Snapshot;
-  navigate: (id: string) => void;
+  navigate: (id: string, row?: number, field?: string) => void;
   onOpen: (cursor: Cursor) => void;
   problems: Problem[];
   jump?: Pick<Problem, "source" | "path"> & { nonce: number };
@@ -172,9 +174,14 @@ export function MasterValueEditor({
     setTarget(undefined);
   }, [target]);
 
+  const editing = useEditing(scroller, fields.map(identity), {
+    context: source.id,
+  });
   const move = (from: number, to: number) => {
     if (from >= 0 && to >= 0 && from !== to)
-      session.update(source.id, ["fields"], moveItem(fields, from, to));
+      editing.run(() =>
+        session.update(source.id, ["fields"], moveItem(fields, from, to)),
+      );
   };
   usePointerSort(scroller, (_, from, to) =>
     move(
@@ -185,10 +192,24 @@ export function MasterValueEditor({
 
   const add = (copyIndex?: number) => {
     setQuery("");
-    setTarget({
-      id: identity(session.addField(source.id, copyIndex)),
-      column: "key",
+    editing.run(() => {
+      const created = session.addField(source.id, copyIndex);
+      const id = identity(created);
+      setTarget({ id, column: "key" });
+      return { focus: id };
     });
+  };
+  const remove = (index: number) => {
+    const removed = fields[index];
+    if (!removed) return;
+    const neighbor = fields[index + 1] ?? fields[index - 1];
+    editing.run(
+      () => {
+        session.removeField(source.id, index);
+        if (neighbor) setTarget({ id: identity(neighbor), column: "key" });
+      },
+      [identity(removed)],
+    );
   };
 
   function cellProps(index: number, column: MasterColumn) {
@@ -329,7 +350,7 @@ export function MasterValueEditor({
               },
               {
                 title: "キー",
-                width: 100,
+                width: 80,
                 onCell: ({ index }) => cellProps(index, "key"),
                 render: (_, { field: f, index: i }) => (
                   <Entry
@@ -349,7 +370,7 @@ export function MasterValueEditor({
               },
               {
                 title: "プロパティ名",
-                width: 184,
+                width: 144,
                 onCell: ({ index }) => cellProps(index, "name"),
                 render: (_, { field: f, index: i }) => (
                   <Entry
@@ -361,7 +382,7 @@ export function MasterValueEditor({
               },
               {
                 title: "型",
-                width: 192,
+                width: 176,
                 onCell: ({ index }) => cellProps(index, "type"),
                 render: (_, { field: f, index: i }) => (
                   <div className="master-type-cell">
@@ -392,7 +413,7 @@ export function MasterValueEditor({
                     label={f.name + "の値"}
                     placeholder="値を入力"
                     reference={recordOptions(snapshot, source, f)}
-                    navigate={(option) => navigate(option.source)}
+                    navigate={(option) => navigate(option.source, option.index)}
                     onChange={(v) =>
                       session.update(source.id, ["records", 0, f.name], v)
                     }
@@ -408,7 +429,7 @@ export function MasterValueEditor({
               },
               {
                 title: "",
-                width: 48,
+                width: 40,
                 render: (_, { field: f, index: i }) => (
                   <Dropdown
                     trigger={["click"]}
@@ -438,7 +459,7 @@ export function MasterValueEditor({
                         key === "copy"
                           ? add(i)
                           : key === "delete"
-                            ? session.removeField(source.id, i)
+                            ? remove(i)
                             : move(i, key === "up" ? i - 1 : i + 1),
                     }}
                   >
@@ -476,6 +497,20 @@ export function MasterReferenceCell({
   onOpenMaster?: (sourceId: string) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const selectRef = useRef<any>(null);
+  const wasOpen = useRef(false);
+  useEffect(() => {
+    if (open) {
+      wasOpen.current = true;
+      const frame = requestAnimationFrame(() => selectRef.current?.focus?.());
+      return () => cancelAnimationFrame(frame);
+    }
+    if (wasOpen.current) {
+      wasOpen.current = false;
+      triggerRef.current?.focus({ preventScroll: true });
+    }
+  }, [open]);
   const linked = isMasterRef(props.value);
   const ref = linked ? props.value.$masterValue : undefined;
   const matches = linked
@@ -496,8 +531,17 @@ export function MasterReferenceCell({
         trigger="click"
         open={open}
         onOpenChange={setOpen}
+        destroyOnHidden
         content={
-          <div className="master-ref-popover">
+          <div
+            className="master-ref-popover"
+            onKeyDown={(e) => {
+              if (e.key === "Escape") {
+                e.stopPropagation();
+                setOpen(false);
+              }
+            }}
+          >
             {linked && (
               <div className={`master-ref-preview${current ? "" : " is-broken"}`}>
                 <div className="master-ref-preview-meta">
@@ -512,6 +556,7 @@ export function MasterReferenceCell({
               </div>
             )}
             <Select
+              ref={selectRef}
               aria-label="参照するマスター値"
               showSearch
               optionFilterProp="label"
@@ -566,6 +611,7 @@ export function MasterReferenceCell({
         }
       >
         <Button
+          ref={triggerRef}
           type="text"
           size="small"
           className={

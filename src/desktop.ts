@@ -8,11 +8,14 @@ const request = async (method: string, args: unknown[] = []) =>
   decode(
     await invoke<string>("project_request", { method, payload: encode(args) }),
   );
-// Suppress only the WebView default action; custom menus still receive the event.
-// Install for every renderer surface (including portals), not individual screens.
+// Suppress only the Desktop WebView default action; custom menus still receive the event.
+// Pure Browser sessions keep native context menus (copy/paste/spellcheck in inputs).
 document.addEventListener(
   "contextmenu",
-  (event) => event.preventDefault(),
+  (event) => {
+    if ("__TAURI_INTERNALS__" in window || window.desktop)
+      event.preventDefault();
+  },
   true,
 );
 let zoom = 1;

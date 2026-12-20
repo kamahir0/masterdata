@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import React, { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import type {
   CellDisplay,
   DisplayInput,
@@ -142,7 +142,12 @@ export class GridDisplay {
       this.worker?.terminate();
       this.ready = false;
       this.program = -1;
+      // Clear cached rows produced before the offending program was disabled
+      // so old and post-restart results never mix.
+      this.cache.clear();
+      this.units = 0;
       this.pending.forEach((row) => this.queue.add(row));
+      for (const row of this.listeners.keys()) this.queue.add(row);
       this.pending = [];
       this.start();
     }, ms);
@@ -242,6 +247,27 @@ export function GridBodyCell({
   return <DisplayCell key={displayCell.cellKey} {...displayCell} cell={cell} />;
 }
 
+export function autoContrastColor(hex: string): string {
+  const m = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/i.exec(hex);
+  if (!m) return "#1c1c1c";
+  const channel = (s: string) => {
+    const v = parseInt(s, 16) / 255;
+    return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  };
+  const luminance =
+    0.2126 * channel(m[1]) + 0.7152 * channel(m[2]) + 0.0722 * channel(m[3]);
+  // Prefer softened ink (#1c1c1c, L≈0.0116 / #f5f5f5, L≈0.913) when >= 4.5:1;
+  // fall back to pure #000000 / #ffffff for mid-luminance backgrounds so every #RRGGBB meets WCAG 2.2 AA (>= 4.5:1).
+  const darkSoft = (luminance + 0.05) / (0.0116 + 0.05);
+  const lightSoft = (0.913 + 0.05) / (luminance + 0.05);
+  if (darkSoft >= 4.5 || lightSoft >= 4.5) {
+    return darkSoft >= lightSoft ? "#1c1c1c" : "#f5f5f5";
+  }
+  const darkPure = (luminance + 0.05) / 0.05;
+  const lightPure = 1.05 / (luminance + 0.05);
+  return darkPure >= lightPure ? "#000000" : "#ffffff";
+}
+
 function DisplayCell({
   display,
   row,
@@ -259,9 +285,12 @@ function DisplayCell({
     () => display.read(row)?.[col],
   );
   // Retain only paint on this mounted cell. Text, diagnostics and copy stay revision-bound.
-  const [lastStyle, setLastStyle] = useState<CellDisplay["style"]>();
-  if (result && result.style !== lastStyle) setLastStyle(result.style);
-  const style = result ? result.style : lastStyle;
+  const lastStyle = useRef<CellDisplay["style"]>(undefined);
+  if (result) lastStyle.current = result.style;
+  const style = result ? result.style : lastStyle.current;
+  const effectiveColor =
+    style?.color ??
+    (style?.backgroundColor ? autoContrastColor(style.backgroundColor) : undefined);
   const css: React.CSSProperties = {
     fontWeight:
       style?.bold === undefined ? undefined : style.bold ? "bold" : "normal",
@@ -271,7 +300,7 @@ function DisplayCell({
         : style.italic
           ? "italic"
           : "normal",
-    color: style?.color,
+    color: effectiveColor,
   };
   return (
     <div
@@ -285,12 +314,12 @@ function DisplayCell({
         style={
           {
             ...css,
-            "--display-color": style?.color,
+            "--display-color": effectiveColor,
             "--display-weight": css.fontWeight,
             "--display-font": css.fontStyle,
           } as React.CSSProperties
         }
-        data-ink={style?.color}
+        data-ink={effectiveColor}
         data-fill={style?.backgroundColor}
         data-weight={style?.bold}
         data-italic={style?.italic}

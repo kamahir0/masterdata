@@ -1,5 +1,5 @@
 import { SearchSelect } from "./search-select";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button, Input, Space, Switch, Tag, Tooltip } from "antd";
 import {
   ArrowRightOutlined,
@@ -18,6 +18,7 @@ import {
   isObject,
 } from "../core/types";
 import { defaultValue, flagsChange, primitiveOf } from "../core/schema";
+import { session } from "../core/session";
 export function Entry({
   value,
   onCommit,
@@ -40,15 +41,38 @@ export function Entry({
   const [draft, setDraft] = useState(text(value));
   const focused = useRef(false);
   const cancel = useRef(false);
+  const latest = useRef({ draft, value, onCommit });
+  latest.current = { draft, value, onCommit };
   useEffect(() => {
     if (!focused.current) setDraft(text(value));
   }, [value]);
+  // Virtualized rows unmount focused inputs without firing blur when scrolled
+  // offscreen. Commit any pending draft on unmount so input is never lost.
+  useEffect(
+    () => () => {
+      if (
+        focused.current &&
+        !cancel.current &&
+        latest.current.draft !== text(latest.current.value)
+      ) {
+        focused.current = false;
+        try {
+          latest.current.onCommit(latest.current.draft);
+        } catch (error) {
+          window.dispatchEvent(
+            new CustomEvent("masterdata:error", { detail: error }),
+          );
+        }
+      }
+    },
+    [],
+  );
   return (
     <Input
       aria-label={label}
       disabled={disabled}
       autoFocus={autoFocus}
-      className={`entry ${className}`}
+      className={`entry ${numeric ? "is-numeric " : ""}${className}`}
       value={draft}
       placeholder={placeholder}
       inputMode={numeric ? "decimal" : undefined}
@@ -58,20 +82,27 @@ export function Entry({
         if (autoFocus) e.target.select();
       }}
       onChange={(e) => {
-        setDraft(e.target.value);
-        window.desktop?.dirty(true);
+        const next = e.target.value;
+        latest.current.draft = next;
+        setDraft(next);
+        window.desktop?.dirty(next !== text(value) || session.dirty);
       }}
       onBlur={() => {
         focused.current = false;
-        if (!cancel.current && draft !== text(value)) {
+        if (!cancel.current && latest.current.draft !== text(value)) {
           try {
-            onCommit(draft);
+            onCommit(latest.current.draft);
           } catch (error) {
             window.dispatchEvent(
               new CustomEvent("masterdata:error", { detail: error }),
             );
-            setDraft(text(value));
+            const original = text(value);
+            latest.current.draft = original;
+            setDraft(original);
+            window.desktop?.dirty(session.dirty);
           }
+        } else {
+          window.desktop?.dirty(session.dirty);
         }
         cancel.current = false;
       }}
@@ -79,8 +110,15 @@ export function Entry({
         if (e.nativeEvent.isComposing) return;
         if (e.key === "Escape") {
           cancel.current = true;
-          setDraft(text(value));
+          focused.current = false;
+          const original = text(value);
+          latest.current.draft = original;
+          setDraft(original);
+          window.desktop?.dirty(session.dirty);
+          const cell = e.currentTarget.closest<HTMLElement>("td[data-column]");
+          const grid = e.currentTarget.closest<HTMLElement>(".grid-editor");
           e.currentTarget.blur();
+          (cell ?? grid)?.focus({ preventScroll: true });
           e.stopPropagation();
         }
         if (e.key === "Enter") {
@@ -129,6 +167,24 @@ export function TypeSelect({
   value: string;
   onChange: (value: string) => void;
 }) {
+  const options = useMemo(
+    () => [
+      {
+        label: "基本の型",
+        options: primitives.map((t) => ({ value: t, label: t })),
+      },
+      {
+        label: "定義した型",
+        options: snapshot.sources
+          .filter((s) => s.data?.kind === "type")
+          .map((s) => ({
+            value: String(s.data.name),
+            label: String(s.data.name),
+          })),
+      },
+    ],
+    [snapshot.sources],
+  );
   return (
     <SearchSelect
       aria-label="型"
@@ -137,21 +193,7 @@ export function TypeSelect({
       optionFilterProp="label"
       value={value}
       onChange={onChange}
-      options={[
-        {
-          label: "基本の型",
-          options: primitives.map((t) => ({ value: t, label: t })),
-        },
-        {
-          label: "定義した型",
-          options: snapshot.sources
-            .filter((s) => s.data?.kind === "type")
-            .map((s) => ({
-              value: String(s.data.name),
-              label: String(s.data.name),
-            })),
-        },
-      ]}
+      options={options}
       popupMatchSelectWidth={240}
     />
   );

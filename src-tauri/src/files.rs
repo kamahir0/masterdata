@@ -62,6 +62,23 @@ pub fn safe_path(root: &Path, relative: &str) -> Result<PathBuf, String> {
     Ok(current)
 }
 
+pub(crate) fn atomic_write(file: &Path, bytes: &[u8]) -> Result<(), String> {
+    let temp = file.with_file_name(format!(".{}.tmp", uid()));
+    let mut writer = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| e.to_string())?;
+    let written = writer.write_all(bytes);
+    drop(writer);
+    written
+        .and_then(|_| fs::rename(&temp, file))
+        .map_err(|err| {
+            let _ = fs::remove_file(&temp);
+            err.to_string()
+        })
+}
+
 pub fn optional_read(file: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(file) {
         Ok(s) => Ok(Some(s)),
@@ -205,16 +222,35 @@ struct FileChange {
     after: Option<String>,
 }
 
+// On case-insensitive volumes both spellings open the same file. Check
+// the directory entry so preflight and postflight see the actual spelling.
+fn read_spelling(file: &Path, aliases: &HashSet<PathBuf>) -> Result<Option<String>, String> {
+    if aliases.contains(file) {
+        let entries = fs::read_dir(file.parent().unwrap()).map_err(|e| e.to_string())?;
+        for entry in entries {
+            if entry.map_err(|e| e.to_string())?.path() == file {
+                return optional_read(file);
+            }
+        }
+        return Ok(None);
+    }
+    optional_read(file)
+}
+
 pub fn save_workspace(
     workspace: &mut Workspace,
     request: &SaveRequest,
 ) -> Result<SaveResult, String> {
+    let mut folded = HashSet::new();
     for name in request
         .files
         .iter()
         .map(|f| &f.path)
         .chain(request.folders.iter())
     {
+        if !folded.insert(name.to_lowercase()) {
+            return Err(format!("保存先のパスが重複しています: {name}"));
+        }
         if name.split('/').any(|part| part.starts_with('.')) {
             return Err("dotで始まる名前は読込対象外のため使用できません。".to_string());
         }
@@ -241,6 +277,50 @@ pub fn save_workspace(
     }
     for k in desired.keys() {
         names.insert(k.clone());
+    }
+
+    let mut aliases = HashSet::new();
+    let mut listings = HashMap::new();
+    for name in desired.keys().filter(|name| !old.contains_key(*name)) {
+        let file = safe_path(&workspace.root, &format!("sources/{name}"))?;
+        let parent = file.parent().unwrap();
+        if !listings.contains_key(parent) {
+            let entries = match fs::read_dir(parent) {
+                Ok(entries) => entries,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+            };
+            let mut names = HashMap::<String, Vec<PathBuf>>::new();
+            for entry in entries {
+                let entry = entry.map_err(|e| e.to_string())?;
+                names
+                    .entry(entry.file_name().to_string_lossy().to_lowercase())
+                    .or_default()
+                    .push(entry.path());
+            }
+            listings.insert(parent.to_path_buf(), names);
+        }
+        let key = file.file_name().unwrap().to_string_lossy().to_lowercase();
+        if let Some(existing) = listings[parent].get(&key) {
+            let original = &existing[0];
+            let previous = original
+                .strip_prefix(workspace.root.join("sources"))
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if existing.len() != 1
+                || !old.contains_key(&previous)
+                || desired.contains_key(&previous)
+            {
+                return Err(format!(
+                    "外部で変更されています。保存先のパスが重複しています: {name}"
+                ));
+            }
+            if file.try_exists().map_err(|e| e.to_string())? {
+                aliases.insert(original.clone());
+                aliases.insert(file);
+            }
+        }
     }
 
     let mut guards = Vec::new();
@@ -271,7 +351,7 @@ pub fn save_workspace(
     let verify_guards = |after: bool| -> Result<(), String> {
         for guard in &guards {
             let expected = if after { &guard.after } else { &guard.before };
-            if optional_read(&guard.file)?.as_ref() != expected.as_ref() {
+            if read_spelling(&guard.file, &aliases)?.as_ref() != expected.as_ref() {
                 return Err(format!("外部で変更されています: {}。入力は保持しています。", guard.file.display()));
             }
         }
@@ -287,7 +367,7 @@ pub fn save_workspace(
         if before == after {
             continue;
         }
-        let current = optional_read(&file)?;
+        let current = read_spelling(&file, &aliases)?;
         if current != before {
             return Err(format!(
                 "外部で変更されています: {name}。保存を中止しました。現在の入力は保持しています。"
@@ -313,6 +393,17 @@ pub fn save_workspace(
         });
     }
 
+    // Preserve the original until its replacement exists. Case-only aliases
+    // need to vacate the directory entry first and are moved into the journal.
+    changes.sort_by_key(|c| {
+        if c.after.is_some() {
+            1
+        } else if aliases.contains(&c.file) {
+            0
+        } else {
+            2
+        }
+    });
     let mut directories = Vec::new();
     for f in &request.folders {
         directories.push(safe_path(&workspace.root, &format!("sources/{f}"))?);
@@ -340,6 +431,7 @@ pub fn save_workspace(
         .collect();
     // Refuse unknown children before changing any file. Nonrecursive deletion
     // below checks again, so a concurrent writer cannot turn this into data loss.
+    let mut finder_metadata = Vec::new();
     for dir in &removed_folders {
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
@@ -348,6 +440,18 @@ pub fn save_workspace(
         };
         for entry in entries {
             let entry = entry.map_err(|e| e.to_string())?;
+            if entry.file_name() == ".DS_Store"
+                && entry.file_type().map_err(|e| e.to_string())?.is_file()
+            {
+                let mut header = [0; 8];
+                let mut file = fs::File::open(entry.path()).map_err(|e| e.to_string())?;
+                if std::io::Read::read_exact(&mut file, &mut header).is_ok()
+                    && &header == b"\0\0\0\x01Bud1"
+                {
+                    finder_metadata.push(entry.path());
+                    continue;
+                }
+            }
             if !removals.contains(&entry.path())
                 || entry.file_type().map_err(|e| e.to_string())?.is_symlink()
             {
@@ -403,6 +507,12 @@ pub fn save_workspace(
     )
     .map_err(|e| e.to_string())?;
 
+    fs::write(
+        transaction.join("finder.json"),
+        serde_json::to_vec(&finder_metadata).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let mut parked = Vec::new();
     let mut applied: Vec<FileChange> = Vec::new();
     let mut removed = Vec::new();
     let apply_res = (|| -> Result<(), String> {
@@ -422,22 +532,26 @@ pub fn save_workspace(
             }
             match &change.after {
                 None => {
-                    fs::remove_file(&change.file).map_err(|e| e.to_string())?;
+                    if aliases.contains(&change.file) {
+                        fs::rename(
+                            &change.file,
+                            transaction.join(format!("{}.original", applied.len())),
+                        )
+                        .map_err(|e| e.to_string())?;
+                    } else {
+                        fs::remove_file(&change.file).map_err(|e| e.to_string())?;
+                    }
                 }
                 Some(after_text) => {
-                    let temp = PathBuf::from(format!("{}.{}.tmp", change.file.display(), uid()));
-                    let mut f = OpenOptions::new()
-                        .write(true)
-                        .create_new(true)
-                        .open(&temp)
-                        .map_err(|e| e.to_string())?;
-                    f.write_all(after_text.as_bytes())
-                        .map_err(|e| e.to_string())?;
-                    drop(f);
-                    fs::rename(&temp, &change.file).map_err(|e| e.to_string())?;
+                    atomic_write(&change.file, after_text.as_bytes())?;
                 }
             }
             applied.push(change.clone());
+        }
+        for (i, file) in finder_metadata.iter().enumerate() {
+            let backup = transaction.join(format!("{i}.DS_Store"));
+            fs::rename(file, &backup).map_err(|e| e.to_string())?;
+            parked.push((file, backup));
         }
         for dir in &removed_folders {
             match fs::remove_dir(dir) {
@@ -454,6 +568,11 @@ pub fn save_workspace(
         let mut recovery_failed = false;
         for dir in removed.iter().rev() {
             if fs::create_dir_all(dir).is_err() {
+                recovery_failed = true;
+            }
+        }
+        for (file, backup) in parked {
+            if file.try_exists().unwrap_or(true) || fs::rename(backup, file).is_err() {
                 recovery_failed = true;
             }
         }
@@ -766,5 +885,93 @@ mod display_tests {
         std::os::unix::fs::symlink(dir.path().join(PROJECT_FILE_NAME), &view).unwrap();
         assert!(load_workspace_gui(&dir.path().join(PROJECT_FILE_NAME)).unwrap_err().contains("シンボリック"));
         assert!(load_workspace(&dir.path().join(PROJECT_FILE_NAME)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod save_regressions {
+    use super::*;
+
+    #[test]
+    fn failed_replacement_leaves_no_temp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("existing");
+        fs::create_dir(&target).unwrap();
+        assert!(atomic_write(&target, b"data").is_err());
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn finder_metadata_is_journaled_but_unknown_content_is_protected() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join(PROJECT_FILE_NAME), "name = 'Test'\n").unwrap();
+        fs::create_dir_all(root.join("sources/obsolete")).unwrap();
+        let meta = root.join("sources/obsolete/.DS_Store");
+        fs::write(&meta, "unknown").unwrap();
+        let (mut ws, project) = load_workspace(&root.join(PROJECT_FILE_NAME)).unwrap();
+        let request = SaveRequest {
+            token: ws.token.clone(),
+            files: vec![],
+            folders: vec![],
+            config: project.snapshot.config,
+        };
+        assert!(save_workspace(&mut ws, &request)
+            .unwrap_err()
+            .contains("保存対象外"));
+        let bytes = b"\0\0\0\x01Bud1\xff";
+        fs::write(&meta, bytes).unwrap();
+        save_workspace(&mut ws, &request).unwrap();
+        assert!(!root.join("sources/obsolete").exists());
+        let tx = fs::read_dir(root.join(".masterdata/transactions"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert_eq!(fs::read(tx.join("0.DS_Store")).unwrap(), bytes);
+    }
+}
+
+#[cfg(test)]
+mod case_tests {
+    use super::*;
+
+    #[test]
+    fn folded_collisions_rejected_and_case_only_rename_supported() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let sources = root.join("sources");
+        fs::create_dir(&sources).unwrap();
+        fs::write(root.join(PROJECT_FILE_NAME), "name = 'Test'\n").unwrap();
+        fs::write(sources.join("Item.yaml"), "kind: schema\n").unwrap();
+        let (mut ws, project) = load_workspace(&root.join(PROJECT_FILE_NAME)).unwrap();
+        let mut request = SaveRequest {
+            token: ws.token.clone(),
+            files: project.saved,
+            folders: vec![],
+            config: project.snapshot.config,
+        };
+        request.files.push(SavedFile {
+            id: "new".into(),
+            path: "item.yaml".into(),
+            text: "other".into(),
+        });
+        assert!(save_workspace(&mut ws, &request)
+            .unwrap_err()
+            .contains("重複"));
+        request.files.pop();
+        request.files[0].path = "item.yaml".into();
+        request.files[0].text = "updated".into();
+        save_workspace(&mut ws, &request).unwrap();
+        let names = fs::read_dir(&sources)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["item.yaml"]);
+        assert_eq!(
+            fs::read_to_string(sources.join("item.yaml")).unwrap(),
+            "updated"
+        );
     }
 }

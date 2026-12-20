@@ -4,7 +4,7 @@ use crate::model::{
     PublishConfig, Snapshot, TableInfo, PRIMITIVES,
 };
 use crate::schema::in_profile;
-use crate::validation::{public_name, validate};
+use crate::validation::{public_name, validate_resolved};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
 use indexmap::IndexMap;
 use serde_json::{json, Value};
@@ -181,15 +181,48 @@ pub struct GeneratedBuild {
     pub files: IndexMap<String, String>,
     pub program: String,
     pub input: String,
+    pub tables: usize,
+    pub records: usize,
 }
 
-pub fn generate(input: &Snapshot) -> GeneratedBuild {
-    let (expanded, _) = crate::master_values::resolve(input);
-    let snapshot = &expanded;
+pub fn generate(snapshot: &Snapshot) -> Result<GeneratedBuild, String> {
+    let (expanded, problems) = validate_resolved(snapshot);
+    if !problems.is_empty() {
+        let preview = problems
+            .iter()
+            .take(12)
+            .map(|p| p.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        return Err(format!(
+            "Buildできません（{}件）\n{}",
+            problems.len(),
+            preview
+        ));
+    }
+
+    if let Some(ns) = &snapshot.config.namespaces {
+        ns.check_source("")?;
+    }
+    generate_resolved(snapshot, &expanded)
+}
+
+fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedBuild, String> {
     let master_ids: std::collections::HashSet<_> = input.sources.iter().filter(|s| crate::master_values::is_master(s)).map(|s| &s.id).collect();
     let types = type_sources(snapshot);
     let all_tables = tables(snapshot);
+    if all_tables.is_empty() {
+        return Err("Buildにはテーブルまたはマスター値が1件以上必要です。".into());
+    }
     let mut files = IndexMap::new();
+    let mut names = std::collections::HashSet::new();
+    let mut emit = |name: String, code: String| -> Result<(), String> {
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(format!("生成ファイル名が重複しています: {name}"));
+        }
+        files.insert(name, code);
+        Ok(())
+    };
     let ns = snapshot.config.namespaces.clone().unwrap_or_default();
     let root = &ns.root;
     // MasterMemory copies the table's using directives into its generated lookup classes.
@@ -262,11 +295,16 @@ pub fn generate(input: &Snapshot) -> GeneratedBuild {
                 .and_then(|v| v.as_str())
                 .unwrap_or("int");
             let bt = base_type(snapshot, underlying);
+            let display = if underlying == "string" {
+                "Value"
+            } else {
+                "Value.ToString()"
+            };
             code.push_str(&format!(
-                "[MessagePackObject]\npublic readonly partial struct {name} : System.IEquatable<{name}>, System.IComparable<{name}> {{\n  [Key(0)] public {bt} Value {{ get; }}\n  [SerializationConstructor] public {name}({bt} value) {{ Value = value; }}\n  public bool Equals({name} other) => System.Collections.Generic.EqualityComparer<{bt}>.Default.Equals(Value, other.Value);\n  public int CompareTo({name} other) => System.Collections.Generic.Comparer<{bt}>.Default.Compare(Value, other.Value);\n  public override bool Equals(object? obj) => obj is {name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<{bt}>.Default.GetHashCode(Value);\n  public override string ToString() => Value.ToString() ?? \"\";\n}}\n"
+                "[MessagePackObject]\npublic readonly partial struct {name} : System.IEquatable<{name}>, System.IComparable<{name}> {{\n  [Key(0)] public {bt} Value {{ get; }}\n  [SerializationConstructor] public {name}({bt} value) {{ Value = value; }}\n  public bool Equals({name} other) => System.Collections.Generic.EqualityComparer<{bt}>.Default.Equals(Value, other.Value);\n  public int CompareTo({name} other) => System.Collections.Generic.Comparer<{bt}>.Default.Compare(Value, other.Value);\n  public override bool Equals(object? obj) => obj is {name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<{bt}>.Default.GetHashCode(Value);\n  public override string ToString() => {display} ?? \"\";\n}}\n"
             ));
         }
-        files.insert(format!("{name}.g.cs"), code);
+        emit(format!("{name}.g.cs"), code)?;
     }
 
     for table in &all_tables {
@@ -397,14 +435,14 @@ pub fn generate(input: &Snapshot) -> GeneratedBuild {
                 ));
             }
         }
-        files.insert(
+        emit(
             format!("{name}.g.cs"),
             format!(
                 "{prefix}[MemoryTable({}), MessagePackObject]\npublic sealed partial class {name} {{\n{}{helpers}\n}}\n",
                 quote_cs(&table.name),
                 props_cs(snapshot, &table.fields, Some(table), master_ids.contains(&table.source.id))
             ),
-        );
+        )?;
     }
 
     let mut variable = 0usize;
@@ -558,19 +596,17 @@ pub fn generate(input: &Snapshot) -> GeneratedBuild {
     }
     body.push_str("File.WriteAllBytes(args[1], bytes);\nConsole.WriteLine(\"PASS MasterMemory build / reload / every selected row\");\n");
 
-    let mut options = format!("[assembly: MasterMemoryGeneratorOptions(Namespace = \"{root}\")]");
-    if *root != "Masterdata.Generated" || ns.use_folders || ns.folders.values().any(|&v| v) {
-        files.insert(
-            "MasterMemory.Options.g.cs".into(),
-            format!("// <auto-generated/>\n// Generated by MasterData. Do not edit.\nusing MasterMemory;\n{options}\n"),
-        );
-        options.clear();
-    }
+    let options = format!("[assembly: MasterMemoryGeneratorOptions(Namespace = \"{root}\")]");
+    emit(
+        "MasterMemory.Options.g.cs".into(),
+        format!("// <auto-generated/>\n// Generated by MasterData. Do not edit.\nusing MasterMemory;\n{options}\n"),
+    )?;
     let program = format!(
-        "using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing MessagePack.Resolvers;\nusing {root};\n{options}\nMessagePackSerializer.DefaultOptions = MessagePackSerializerOptions.Standard.WithResolver(CompositeResolver.Create(MasterMemoryResolver.Instance, StandardResolver.Instance));\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n{body}"
+        "using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing MessagePack.Resolvers;\nusing {root};\nMessagePackSerializer.DefaultOptions = MessagePackSerializerOptions.Standard.WithResolver(CompositeResolver.Create(MasterMemoryResolver.Instance, StandardResolver.Instance));\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n{body}"
     );
 
     let mut dataset = serde_json::Map::new();
+    let mut total_records = 0;
     for t in &all_tables {
         let mut rows: Vec<Value> = Vec::new();
         for s in &t.sources {
@@ -580,6 +616,7 @@ pub fn generate(input: &Snapshot) -> GeneratedBuild {
                 }
             }
         }
+        total_records += rows.len();
         dataset.insert(t.name.clone(), Value::Array(rows));
     }
 
@@ -595,18 +632,20 @@ pub fn generate(input: &Snapshot) -> GeneratedBuild {
         ));
     }
     if !properties.is_empty() {
-        files.insert(
+        emit(
             "MasterValueDatabase.g.cs".into(),
             format!(
                 "// <auto-generated/>\n// Generated by MasterData. Do not edit.\n#nullable enable\nnamespace {root};\npublic readonly struct MasterValueDatabase {{\n  private readonly MemoryDatabase database;\n  public MasterValueDatabase(MemoryDatabase database) => this.database = database;\n{properties}}}\npublic static class MemoryDatabaseMasterValueExtensions {{\n  public static MasterValueDatabase MasterValues(this MemoryDatabase database) => new MasterValueDatabase(database);\n}}\n"
             ),
-        );
+        )?;
     }
-    GeneratedBuild {
+    Ok(GeneratedBuild {
         files,
         program,
         input: Value::Object(dataset).to_string(),
-    }
+        tables: all_tables.len(),
+        records: total_records,
+    })
 }
 
 fn run_dotnet(cwd: &Path, args: &[&str]) -> Result<String, String> {
@@ -654,31 +693,9 @@ pub fn build_workspace(
     if !profile.is_empty() && !input.config.profiles.contains_key(profile) {
         return Err("選択したプロファイルが見つかりません。".to_string());
     }
-    let snapshot = if !profile.is_empty() {
-        in_profile(input, profile)
-    } else {
-        input.clone()
-    };
-    let problems = validate(&snapshot, "");
-    if !problems.is_empty() {
-        let preview = problems
-            .iter()
-            .take(12)
-            .map(|p| p.message.as_str())
-            .collect::<Vec<_>>()
-            .join("\n");
-        return Err(format!(
-            "Buildできません（{}件）\n{}",
-            problems.len(),
-            preview
-        ));
-    }
-
-    if let Some(ns) = &snapshot.config.namespaces {
-        ns.check_source("")?;
-    }
-    let (expanded, _) = crate::master_values::resolve(&snapshot);
-    let generated = generate(&snapshot);
+    let filtered = (!profile.is_empty()).then(|| in_profile(input, profile));
+    let snapshot = filtered.as_ref().unwrap_or(input);
+    let generated = generate(snapshot)?;
     let id = uid();
     let directory = safe_path(&workspace.root, &format!(".masterdata/builds/{id}"))?;
     fs::create_dir_all(directory.join("Generated")).map_err(|e| e.to_string())?;
@@ -714,23 +731,6 @@ pub fn build_workspace(
         return Err("成果物のreload確認を取得できませんでした。".to_string());
     }
 
-    let all_tables = tables(&expanded);
-    let total_records: usize = all_tables
-        .iter()
-        .map(|t| {
-            t.sources
-                .iter()
-                .map(|s| {
-                    s.data
-                        .get("records")
-                        .and_then(|v| v.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0)
-                })
-                .sum::<usize>()
-        })
-        .sum();
-
     let mut files: Vec<String> = generated.files.keys().cloned().collect();
     files.push("masterdata.bytes".to_string());
 
@@ -749,8 +749,8 @@ pub fn build_workspace(
         directory: directory.to_string_lossy().to_string(),
         revision,
         profile: profile.to_string(),
-        tables: all_tables.len(),
-        records: total_records,
+        tables: generated.tables,
+        records: generated.records,
         log,
         files,
         hashes,
@@ -850,11 +850,16 @@ pub fn publish_build(
             continue;
         }
         let destination = normalize_lexical(&root.join(target));
-        let sources_dir = root.join("sources");
-        if destination == root.join("masterdata.yaml")
-            || destination == root.join("masterdata.toml")
-            || destination == sources_dir
-            || destination.starts_with(&sources_dir)
+        let folded = PathBuf::from(destination.to_string_lossy().to_lowercase());
+        let base = PathBuf::from(root.to_string_lossy().to_lowercase());
+        if [
+            "masterdata.yaml",
+            "masterdata.toml",
+            "sources",
+            ".masterdata",
+        ]
+        .iter()
+        .any(|name| folded.starts_with(base.join(name)))
         {
             return Err("編集元を出力先に指定できません。".to_string());
         }
@@ -869,6 +874,7 @@ pub fn publish_build(
                 .to_path_buf()
         };
         let manifest_file = directory.join(format!(".masterdata-{kind}-manifest.json"));
+        check_no_symlinks_on_absolute(&manifest_file)?;
         let previous: IndexMap<String, String> = match optional_read(&manifest_file)? {
             Some(text) => serde_json::from_str(&text).unwrap_or_default(),
             None => IndexMap::new(),
@@ -887,6 +893,9 @@ pub fn publish_build(
         };
 
         for name in &names {
+            if !crate::files::safe_name(name) || name.contains('/') {
+                return Err(format!("不正な成果物名です: {name}"));
+            }
             let file = if kind == "csharp" {
                 destination.join(name)
             } else {
@@ -931,6 +940,7 @@ pub fn publish_build(
                 continue;
             }
             let file = directory.join(name);
+            check_no_symlinks_on_absolute(&file)?;
             let Ok(Some(before_bytes)) = optional_read_bytes(&file) else {
                 continue;
             };
@@ -954,6 +964,7 @@ pub fn publish_build(
         return Err("出力先を設定してください。".to_string());
     }
 
+    let output_count = tasks.iter().filter(|t| t.bytes.is_some()).count();
     for (m_file, m_text) in manifests {
         let before = optional_read_bytes(&m_file)?;
         tasks.push(PublishTask {
@@ -963,6 +974,13 @@ pub fn publish_build(
         });
     }
 
+    let mut unique = std::collections::HashSet::new();
+    if tasks
+        .iter()
+        .any(|t| !unique.insert(t.target.to_string_lossy().to_lowercase()))
+    {
+        return Err("配布先のパスが重複しています。".into());
+    }
     let journal = build_dir.join(format!("publish-{}", uid()));
     fs::create_dir_all(&journal).map_err(|e| e.to_string())?;
     let journal_manifest: Vec<Value> = tasks
@@ -1001,9 +1019,7 @@ pub fn publish_build(
                     fs::remove_file(&task.target).map_err(|e| e.to_string())?;
                 }
                 Some(bytes) => {
-                    let temp = PathBuf::from(format!("{}.{}.tmp", task.target.display(), uid()));
-                    fs::write(&temp, bytes).map_err(|e| e.to_string())?;
-                    fs::rename(&temp, &task.target).map_err(|e| e.to_string())?;
+                    crate::files::atomic_write(&task.target, bytes)?;
                 }
             }
             completed.push(task.clone());
@@ -1012,28 +1028,85 @@ pub fn publish_build(
     })();
 
     if let Err(err) = apply_res {
-        for task in completed.into_iter().rev() {
-            let actual = optional_read_bytes(&task.target).ok().flatten();
-            if actual != task.bytes {
-                return Err(format!(
-                    "配布中に外部変更があります。元の内容を {} に保持しています。",
-                    journal.display()
-                ));
-            }
-            match &task.before {
-                None => {
-                    let _ = fs::remove_file(&task.target);
-                }
-                Some(b) => {
-                    let _ = fs::write(&task.target, b);
-                }
-            }
+        if !rollback_publish(&completed) {
+            return Err(format!(
+                "{err}\n復旧できないファイルがあります。元の内容を {} に保持しています。",
+                journal.display()
+            ));
         }
         return Err(err);
     }
 
     Ok(format!(
         "{}ファイルを配置しました。Unity側のコンパイル・読込みは未確認です。",
-        tasks.len()
+        output_count
     ))
+}
+
+// Continue restoring unrelated files even when a concurrent edit prevents
+// recovery of one target. Never overwrite the concurrent edit.
+fn rollback_publish(completed: &[PublishTask]) -> bool {
+    let mut restored = true;
+    for task in completed.iter().rev() {
+        if !matches!(optional_read_bytes(&task.target), Ok(actual) if actual == task.bytes) {
+            restored = false;
+            continue;
+        }
+        let result = match &task.before {
+            None => fs::remove_file(&task.target).map_err(|e| e.to_string()),
+            Some(bytes) => crate::files::atomic_write(&task.target, bytes),
+        };
+        restored &= result.is_ok();
+    }
+    restored
+}
+
+#[cfg(test)]
+mod regression_tests {
+    use super::*;
+    use crate::{model::default_config, yaml::parse_source};
+
+    #[test]
+    fn generator_refuses_duplicate_names_without_validation() {
+        let mut input = Snapshot {
+            config: default_config("Test"),
+            folders: vec![],
+            sources: vec![
+                parse_source("a.yaml", "kind: schema\ntable: test_table\n", None),
+                parse_source(
+                    "b.yaml",
+                    "kind: type\nname: TestTable\ncustom: {fields: []}\n",
+                    None,
+                ),
+            ],
+        };
+        for name in ["TestTable", "testtable"] {
+            input.sources[1]
+                .data
+                .as_map_mut()
+                .unwrap()
+                .insert("name".into(), crate::model::Data::Str(name.into()));
+            assert!(generate_resolved(&input, &input)
+                .err()
+                .unwrap()
+                .contains("重複"));
+        }
+    }
+
+    #[test]
+    fn publish_rollback_continues_past_a_concurrent_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = ["a", "b", "c"].map(|name| {
+            let target = dir.path().join(name);
+            fs::write(&target, if name == "b" { "external" } else { "new" }).unwrap();
+            PublishTask {
+                target,
+                bytes: Some(b"new".to_vec()),
+                before: Some(b"old".to_vec()),
+            }
+        });
+        assert!(!rollback_publish(&tasks));
+        let values = tasks.map(|t| fs::read_to_string(t.target).unwrap());
+        assert_eq!(values, ["old", "external", "old"]);
+    }
 }

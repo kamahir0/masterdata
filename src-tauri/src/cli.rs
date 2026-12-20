@@ -77,7 +77,7 @@ pub const HELP_TEXT: &str = "MasterData CLI — 構造を理解するマスタ�
   fix [--table <Table>]                          順序や既存値を保ったまま未設定key・欠落項目補完とYAML正規化
   tx [--file <path>] [--ops <json/yaml>]         複数の編集操作を単一セッションで一括・アトミックに適用
   build [--profile <name>]                       C#コードとMasterMemoryバイナリを生成しreload検証
-  publish [--build] [--csharp <dir>] [--binary <file>]
+  publish [--build] [--profile <name>] [--csharp <dir>] [--binary <file>]
                                                  最新Build成果物を出力先へ安全に配置
 
 共通オプション:
@@ -142,6 +142,19 @@ pub fn parse_args(argv: &[String]) -> ParsedArgs {
                 }
             }
             flags.entry(key).or_default().push(FlagVal::Bool(true));
+            i += 1;
+            continue;
+        }
+        if token.starts_with('-')
+            && token
+                .chars()
+                .nth(1)
+                .is_some_and(|c| c.is_ascii_alphabetic())
+        {
+            flags
+                .entry(token.clone())
+                .or_default()
+                .push(FlagVal::Bool(true));
             i += 1;
             continue;
         }
@@ -281,7 +294,38 @@ fn commit_session(
         });
     }
 
-    let desired_files = session.files();
+    let mut desired_files = session.files();
+    // The CLI does not load display scripts for inspect/validate/build. Read
+    // only companions of moved/deleted schemas and journal them as opaque text.
+    for original in session.saved_sources.values() {
+        if original.data.get("kind").and_then(Data::as_str) != Some("schema") {
+            continue;
+        }
+        let new_path = session
+            .snapshot
+            .sources
+            .iter()
+            .find(|s| s.id == original.id)
+            .map(|s| &s.path);
+        if new_path == Some(&original.path) {
+            continue;
+        }
+        workspace.display = true;
+        let path = format!("{}.view", original.path);
+        if let Some(text) = optional_read(&safe_path(&workspace.root, &format!("sources/{path}"))?)?
+        {
+            let mut view = crate::model::SavedFile {
+                id: format!("display:{}", original.id),
+                path,
+                text,
+            };
+            workspace.baseline.push(view.clone());
+            if let Some(new_path) = new_path {
+                view.path = format!("{new_path}.view");
+                desired_files.push(view);
+            }
+        }
+    }
     let mut baseline_map = IndexMap::new();
     for f in &workspace.baseline {
         baseline_map.insert(f.path.clone(), f.text.clone());
@@ -1316,6 +1360,86 @@ struct LatestBuildFile {
     result: BuildResult,
 }
 
+fn check_flags(
+    command: &str,
+    rest: &[String],
+    flags: &IndexMap<String, Vec<FlagVal>>,
+) -> Result<(), String> {
+    let sub = rest.first().map(String::as_str).unwrap_or("");
+    let action = rest.get(1).map(String::as_str).unwrap_or("");
+    let allowed = match (command, sub, action) {
+        ("init", _, _) => "name",
+        ("inspect", _, _) => "target",
+        ("validate" | "build", _, _) => "profile",
+        ("publish", _, _) => "profile build csharp binary",
+        ("config", "set", _) => "name publish-csharp publish-binary",
+        ("config", "profile", "set") => "name include exclude",
+        ("config", "profile", _) => "name",
+        ("table", "create", _) => "name path file pk csharp-name fields",
+        ("table", "delete" | "remove", _) => "table",
+        ("table", "data-file", _) => "table file path",
+        ("table", "column", "add" | "set") => {
+            "table name type array no-array nullable no-nullable key"
+        }
+        ("table", "column", "rename") => "table old new",
+        ("table", "column", "move") => "table name to",
+        ("table", "column", _) => "table name",
+        ("table", "key", "set-pk") => "table fields",
+        ("table", "key", "add-sk") => "table fields non-unique",
+        ("table", "key", "remove-sk") => "table index",
+        ("table", "ref", "add") => "table name fields target-table target-fields csharp-name",
+        ("table", "ref", _) => "table name",
+        ("type", "create", _) => "kind name path file underlying members fields",
+        ("type", "set-underlying", _) => "name underlying",
+        ("type", "delete" | "remove", _) => "name",
+        ("type", "member", "add" | "set") => "type name value",
+        ("type", "field", "add") => "type name field-type array no-array nullable no-nullable key",
+        ("type", "field", "set") => {
+            "type name field-type type-name array no-array nullable no-nullable key"
+        }
+        ("type", "field" | "member", "rename") => "type old new",
+        ("type", "field" | "member", "move") => "type name to",
+        ("type", "field" | "member", _) => "type name",
+        ("record", "list" | "get", _) => "table pk where source file profile limit offset",
+        ("record", "add", _) => "table source file data record tags auto-key",
+        ("record", "set", _) => "table pk where all source file data patch tags add-tag remove-tag",
+        ("record", "delete" | "remove", _) => "table pk where all source file",
+        ("fix" | "fmt", _, _) => "table",
+        ("tx", _, _) => "file ops",
+        _ => "",
+    };
+    for (flag, values) in flags {
+        let edit = matches!(
+            command,
+            "config" | "table" | "type" | "source" | "rename" | "record" | "fix" | "fmt" | "tx"
+        );
+        if !(matches!(flag.as_str(), "json" | "help" | "h" | "project")
+            || edit && matches!(flag.as_str(), "strict" | "dry-run")
+            || allowed.split_whitespace().any(|s| s == flag))
+        {
+            let shown = if flag.starts_with('-') {
+                flag.clone()
+            } else {
+                format!("--{flag}")
+            };
+            return Err(format!("未知のオプションです: {shown}"));
+        }
+        for value in values {
+            if BOOLEAN_FLAGS.contains(&flag.as_str()) {
+                if matches!(value, FlagVal::Str(s) if s != "true" && s != "false") {
+                    return Err(format!("--{flag} には true / false を指定してください。"));
+                }
+            } else if !matches!(value, FlagVal::Str(s) if flag != "profile" || !s.is_empty()) {
+                return Err(format!("--{flag} の値を指定してください。"));
+            }
+        }
+    }
+    if flag_string(flags, "key").is_some_and(|s| s.parse::<i32>().is_err()) {
+        return Err("--key はInt32の整数で指定してください。".into());
+    }
+    Ok(())
+}
+
 pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
     let cwd = options
         .cwd
@@ -1373,8 +1497,10 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
     };
 
     let run_inner = || -> Result<CliResult, CommitError> {
+        check_flags(command, &rest, &parsed.flags)?;
         if command.is_empty()
             || command == "help"
+            || parsed.flags.contains_key("h")
             || flag_bool(&parsed.flags, "help").unwrap_or(false)
         {
             let mut payload = IndexMap::new();
@@ -1781,6 +1907,9 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
             let profile = flag_string(&parsed.flags, "profile").unwrap_or_default();
             let latest_file = safe_path(&workspace.root, ".masterdata/latest-build.json")
                 .map_err(CommitError::from)?;
+            if !profile.is_empty() && !session.snapshot.config.profiles.contains_key(&profile) {
+                return Err(format!("プロファイル「{profile}」が見つかりません。").into());
+            }
             let current_digest = compute_workspace_digest(&project);
 
             let build_result = if should_build {
@@ -1808,6 +1937,13 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
                     })?;
                 let latest: LatestBuildFile = serde_json::from_str(&latest_text)
                     .map_err(|e| CommitError::from(e.to_string()))?;
+                if !profile.is_empty() && profile != latest.result.profile {
+                    return Err(format!(
+                        "指定プロファイル「{profile}」は直前のBuild「{}」と一致しません。",
+                        latest.result.profile
+                    )
+                    .into());
+                }
                 if latest.workspace_digest != current_digest {
                     return Err(CommitError::from(
                         "最後のBuild以降にソースまたは設定が変更されています。先に `masterdata build` を再実行するか `masterdata publish --build` を使用してください。".to_string(),
@@ -1824,12 +1960,38 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
             };
             let message = publish_build(&build_result, &workspace.root, &targets)
                 .map_err(CommitError::from)?;
+            let build_id = Path::new(&build_result.directory)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let output_count = build_result
+                .files
+                .iter()
+                .filter(|file| {
+                    if file.ends_with(".cs") {
+                        !targets.csharp.is_empty()
+                    } else {
+                        !targets.binary.is_empty()
+                    }
+                })
+                .count();
+            let profile_label = if build_result.profile.is_empty() {
+                "未選択"
+            } else {
+                &build_result.profile
+            };
+            let message = format!("{message} profile={profile_label}, buildId={build_id}, outputCount={output_count}, records={}", build_result.records);
             let mut tmap = IndexMap::new();
             tmap.insert("csharp".to_string(), Data::Str(targets.csharp));
             tmap.insert("binary".to_string(), Data::Str(targets.binary));
             let mut payload = IndexMap::new();
             payload.insert("command".to_string(), Data::Str("publish".to_string()));
             payload.insert("targets".to_string(), Data::Map(tmap));
+            payload.insert("buildId".into(), Data::Str(build_id));
+            payload.insert("outputCount".into(), Data::Int(output_count as i128));
+            payload.insert("records".into(), Data::Int(build_result.records as i128));
+            payload.insert("profile".into(), Data::Str(build_result.profile));
             payload.insert(
                 "buildDirectory".to_string(),
                 Data::Str(build_result.directory),

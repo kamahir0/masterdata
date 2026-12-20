@@ -1,11 +1,11 @@
 # CLI Authoring and Automation
 
-Status: Approved
+Status: Implemented
 
 Approval mode: Agent-autonomous
 Basis: 2026-10-20〜2026-10-21 HumanのCLI設計決定とRust採用指示。別passでAIエージェントファーストの操作体系、順序・YAML AST・64bit整数・`$tags` 保持、一部破損・診断エラー時の通過と品質ゲートの境界、複数ファイル追加先と古いBuildのPublish防止、RustネイティブCLIとGUIの責務境界をchallenge reviewし、Blockingなし。Human gate: None within delegated scope。
 
-Change provenance: [Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)。
+Change provenance: [レビュー改修](../spec-changes/0035-product-review-remediation.md)、[Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)。
 
 ## 根拠と範囲
 
@@ -33,7 +33,7 @@ GUI固有の画面状態・タブ・アニメーション、SQLクエリエン�
 - コマンド入口はRust製の単一ネイティブバイナリ `masterdata <subcommand>` とし、実行時にNode.jsランタイムを要求しない。
 - `--project <path>` で `masterdata.toml` ファイルまたはその親フォルダを指定できる。省略時はカレントディレクトリから親方向へ `masterdata.toml` を探索する。`masterdata.toml` 以外の任意のTOML / YAMLファイルが指定された場合は拒否する。
 - `masterdata init [dir] [--name <name>]` は対象フォルダに `masterdata.toml` と `sources/` を作成する。既存の `masterdata.toml` がある場合は上書きせず失敗する。
-- 全サブコマンドは `--json` を受け付け、成功・失敗・変更ファイル・診断件数を機械可読なJSONで出力する。`long` / `ulong` の64bit整数（`BigInt`）は精度を失わずにシリアライズ・パースする。
+- 全サブコマンドは `--json` を受け付け、成功・失敗・変更ファイル・診断件数を機械可読なJSONで出力する。`long` / `ulong` の64bit整数（`BigInt`）は精度を失わずにシリアライズ・パースする。未知のオプションフラグは黙殺せずエラーで非0終了する。
 
 ## CLI-002 — エラー耐性と品質ゲートの分離
 
@@ -93,11 +93,11 @@ GUI固有の画面状態・タブ・アニメーション、SQLクエリエン�
   - `--where <expr>`: ドット＋配列インデックスパスおよび `$tags` に対応する比較条件（`=`, `!=`, `>`, `>=`, `<`, `<=`, `~=`, `in`）。複数指定時はAND条件とする。
 - `masterdata record list <Table>` / `masterdata record get <Table> <pk>`:
   - `--where`、`--pk`、`--source <path>`、`--profile <name>` でレコードを抽出する。
-- `masterdata record add <Table> [field=value ...] [--json <payload>] [--source <path>] [--tags <t1,t2>]`:
+- `masterdata record add <Table> [field=value ...] [--data <payload>] [--source <path>] [--tags <t1,t2>]`:
   - 未指定のフィールドは `defaultValue` で再帰的に初期値を生成する。
   - 主キー（または一意な副キー）が未指定の場合は、全データソースを横断して重複しない次のキー値を自動採番する。明示指定されたキーが既存レコードと重複する場合はエラーとする。
   - 対象テーブルのソースが1ファイルのみならそのファイルへ追加する。複数ソースが存在するテーブルで `--source` が省略された場合は、候補ファイル一覧を示して拒否する。
-- `masterdata record set <Table> [--pk <pk> | --where <expr>] [path=value ...] [--json <patch>] [--add-tag <t>] [--remove-tag <t>] [--tags <t1,t2>]`:
+- `masterdata record set <Table> [--pk <pk> | --where <expr>] [path=value ...] [--patch <patch>] [--add-tag <t>] [--remove-tag <t>] [--tags <t1,t2>]`:
   - ドット＋インデックスパス（例：`rewards[0].count=3`、`stats.hp=120`）またはJSONパッチで対象レコードを更新する。対象が0件の場合は非0終了とする。
 - `masterdata record delete <Table> [--pk <pk> | --where <expr> | --all]`:
   - 条件に一致するレコードを削除する。指定がない場合や対象が0件の場合は非0終了とする。
@@ -110,7 +110,7 @@ GUI固有の画面状態・タブ・アニメーション、SQLクエリエン�
   - 指定プロファイル（省略時は全レコード）で検証し、C#コード生成・.NETコンパイル・MasterMemoryバイナリ生成・全選択レコードのreload検証を実行する。
   - 成功時は `.masterdata/builds/<id>/build.json` に加え、`.masterdata/latest-build.json` にビルド結果とワークスペース状態（`masterdata.toml` と全 `sources/` のダイジェスト）を記録する。
 - `masterdata publish [--build] [--profile <name>] [--csharp <dir>] [--binary <file>] [--project <path>] [--json]`:
-  - `--build` 指定時は先に `build` を実行する。未指定時は `.masterdata/latest-build.json` を参照し、ビルド未実行またはビルド後にソース・設定が変更されていればエラーとして拒否する。
+  - `--build` 指定時は先に `build` を実行する。未指定時は `.masterdata/latest-build.json` を参照し、ビルド未実行、ビルド後にソース・設定が変更されている場合、または明示した `--profile` が未定義あるいは直前ビルドのプロファイルと一致しない場合は出力先へ触れずエラーとして拒否する。
   - 出力先は引数指定があればそれを優先し、省略時は `masterdata.toml` の `publish` 設定を使う。管理下の生成ファイルのみを更新・退役し、未管理ファイル・`.meta`・`masterdata.toml`・`sources/` を保護する。
 
 ## Acceptance / Validation

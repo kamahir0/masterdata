@@ -1,3 +1,4 @@
+import { isMasterRef, lookupMasterItem, masterItemLookup } from "./master-values";
 import {
   type Snapshot,
   type Field,
@@ -32,7 +33,7 @@ export function defaultValue(
     return defaultValue(snapshot, { name: "", type: definition.underlying });
   if (kind === "enum")
     return (
-      (definition.members ?? []).find((m: any) => String(m.value) === "0")
+      list(definition.members).find((m) => String(m?.value) === "0")
         ?.name ??
       definition.members?.[0]?.name ??
       ""
@@ -50,20 +51,28 @@ export function recordAllocator(
   const rows = table.sources.flatMap((s) =>
     s.data?.kind !== "masterValue" && Array.isArray(s.data?.records) ? s.data.records : [],
   );
+  const lookup = masterItemLookup(snapshot);
+  function keyValue(row: Data, name: string) {
+    const value = row?.[name];
+    if (!isMasterRef(value)) return value;
+    const ref = value.$masterValue;
+    const item = lookupMasterItem(lookup, ref?.definition, ref?.key);
+    return item ? item.value : value;
+  }
   const keys: string[][] = [
     table.source.data.primaryKey?.fields,
     ...list(table.source.data.secondaryKeys)
-      .filter((k) => !k.nonUnique)
+      .filter((k) => isObject(k) && !k.nonUnique)
       .map((k) => k.fields),
   ].filter((k): k is string[] => Array.isArray(k) && !!k.length);
   const signature = (key: string[], row: Data) =>
-    JSON.stringify(key.map((n) => text(row?.[n])));
+    JSON.stringify(key.map((n) => text(keyValue(row, n))));
   const indexes = keys.map(
     (key) => new Set(rows.map((row) => signature(key, row))),
   );
   const keyNames = [...new Set(keys.flat())];
   const used = new Map(
-    keyNames.map((name) => [name, new Set(rows.map((r) => text(r?.[name])))]),
+    keyNames.map((name) => [name, new Set(rows.map((r) => text(keyValue(r, name))))]),
   );
   const maxima = new Map<string, bigint>();
   const counters = new Map<string, number>();
@@ -71,7 +80,7 @@ export function recordAllocator(
     let max = 0n;
     for (const row of rows) {
       try {
-        const n = BigInt(row?.[name]);
+        const n = BigInt(keyValue(row, name));
         if (n > max) max = n;
       } catch {}
     }
@@ -90,9 +99,9 @@ export function recordAllocator(
       if (conflict < 0) {
         keys.forEach((key, i) => indexes[i].add(signature(key, result)));
         keyNames.forEach((name) => {
-          used.get(name)!.add(text(result[name]));
+          used.get(name)!.add(text(keyValue(result, name)));
           try {
-            const n = BigInt(result[name]);
+            const n = BigInt(keyValue(result, name));
             if (n > (maxima.get(name) ?? 0n)) maxima.set(name, n);
           } catch {}
         });
@@ -119,7 +128,7 @@ export function recordAllocator(
         let i = counters.get(field.name) ?? 0;
         let candidate: string;
         do {
-          candidate = `${template?.[field.name] || "new"}-${++i}`;
+          candidate = `${keyValue(template, field.name) || "new"}-${++i}`;
         } while (values.has(candidate));
         counters.set(field.name, i);
         result[field.name] = candidate;
@@ -174,20 +183,21 @@ export function primitiveOf(snapshot: Snapshot, field: Field): string {
     field.type
   );
 }
-export function inProfile(snapshot: Snapshot, name: string): Snapshot {
+export function inProfile(snapshot: Snapshot, name: string, indices?: Map<string, number[]>): Snapshot {
   const profile = snapshot.config.profiles[name];
+  if (!profile) return snapshot;
   return {
     ...snapshot,
-    sources: snapshot.sources.map((s) =>
-      Array.isArray(s.data?.records)
-        ? {
-            ...s,
-            data: {
-              ...s.data,
-              records: s.data.records.filter((r: any) => selected(r, profile)),
-            },
-          }
-        : s,
-    ),
+    sources: snapshot.sources.map((s) => {
+      if (s.data?.kind === "masterValue" || !Array.isArray(s.data?.records)) return s;
+      const original: number[] = [];
+      const records = s.data.records.filter((row: Data, i: number) => {
+        if (!selected(row, profile)) return false;
+        if (indices) original.push(i);
+        return true;
+      });
+      indices?.set(s.id, original);
+      return { ...s, data: { ...s.data, records } };
+    }),
   };
 }

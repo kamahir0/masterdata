@@ -361,7 +361,7 @@ test("tab selection motion stays inside the active tab, keeps drafts and respect
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.evaluate(() => (window as any).__command("editor-settings"));
   const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
-  await settings.getByRole("switch", { name: "モーション", exact: true }).click();
+  await settings.getByText("OFF", { exact: true }).click();
   await settings.locator(".ant-drawer-close").click();
   await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
   await expectNoMotion();
@@ -4222,4 +4222,287 @@ test("マスター値の一覧で追加・移動・検索・診断ジャンプ�
   await expect(key).toHaveValue("38");
   await selectSource("announcement");
   await expect(page.getByRole("button",{name:"Limits / 1（参照エラー）"})).toBeVisible();
+});
+
+test("検索で隠れた選択行がDelete・Backspaceで削除されない", async () => {
+  await selectSource("announcement");
+  await page.locator(".row-number", { hasText: /^1$/ }).click();
+  await expect(page.getByRole("button", { name: "1件を削除" })).toBeVisible();
+  const search = page.getByRole("textbox", { name: "表を検索" });
+  await search.fill("収穫祭");
+  await expect(page.locator(".data-grid .ant-table-row")).toHaveCount(1);
+  // 隠れた行の選択は解除され、見えているセルをクリックして Delete / Backspace しても ID 1 は消えない
+  await page.locator(".data-cell").nth(1).click();
+  await page.locator(".grid-editor").focus();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Backspace");
+  await search.fill("");
+  await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records.map((r: any) => Number(r.id))).toEqual([1, 2, 3]);
+});
+
+test("large virtual grid retains uncommitted input across offscreen scroll and follows End horizontally", async () => {
+  await selectSource("announcement");
+  const firstMessage = page.getByLabel("message 行1", { exact: true });
+  await firstMessage.click();
+  await firstMessage.fill("スクロール後も残る編集");
+  const holder = page.locator(".ant-table-tbody-virtual-holder");
+  await holder.evaluate((el) => {
+    el.scrollTop = 6000;
+  });
+  await expect(page.getByLabel("message 行1", { exact: true })).toHaveCount(0);
+  await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records[0].message).toBe("スクロール後も残る編集");
+
+  // 水平方向のキーボード移動（End）にヘッダー・本体スクロールが追従する
+  await holder.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  await page.locator(".data-cell").first().click();
+  await page.locator(".grid-editor").focus();
+  await page.keyboard.press("End");
+  await expect
+    .poll(() =>
+      page.locator(".ant-table-header").evaluate((el) => el.scrollLeft),
+    )
+    .toBeGreaterThan(1000);
+});
+
+test("参照中マスター値のキー重複変更は誤統合を防ぎ、参照ジャンプとExplorer複数選択が機能する", async () => {
+  // マスター値 Limits を作成し 2 項目を announcement の 2 行から参照
+  await page.getByRole("button", { name: "新しい項目", exact: true }).click();
+  await page.getByRole("menuitem", { name: /新しいマスター値$/ }).click();
+  const filename = page.getByLabel("項目の名前", { exact: true });
+  await filename.fill("Limits");
+  await filename.press("Enter");
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  await page.getByLabel("値のキー", { exact: true }).first().fill("1");
+  await page.getByLabel("値のキー", { exact: true }).first().press("Enter");
+  await page.getByLabel("Value1の値", { exact: true }).fill("通常の案内");
+  await page.getByLabel("Value1の値", { exact: true }).press("Enter");
+  await page.getByRole("button", { name: "値を追加", exact: true }).click();
+  await page.getByLabel("値のキー", { exact: true }).nth(1).fill("2");
+  await page.getByLabel("値のキー", { exact: true }).nth(1).press("Enter");
+  await page.getByLabel("Value2の値", { exact: true }).fill("緊急の案内");
+  await page.getByLabel("Value2の値", { exact: true }).press("Enter");
+
+  await selectSource("announcement");
+  const refButtons = page.getByRole("button", { name: "マスター値を参照", exact: true });
+  await refButtons.nth(0).click();
+  await page.getByRole("combobox", { name: "参照するマスター値" }).click();
+  await page.getByText("Limits / 1 · Value1", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Limits / 1（通常の案内）" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
+  await refButtons.first().click();
+  await page.getByRole("combobox", { name: "参照するマスター値" }).click();
+  await page.getByText("Limits / 2 · Value2", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Limits / 2（緊急の案内）" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "参照するマスター値" })).toHaveCount(0);
+
+  await selectSource("Limits");
+  const firstKey = page.getByLabel("値のキー", { exact: true }).first();
+  await firstKey.fill("2");
+  await firstKey.press("Enter");
+  await expect(page.getByText(/重複するため変更できません/)).toBeVisible();
+  await expect(firstKey).toHaveValue("1");
+  await firstKey.fill("3");
+  await firstKey.press("Enter");
+  await saveAll();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
+  const saved = parse(
+    await fs.readFile(path.join(root, "sources/announcements/announcement.yaml"), "utf8"),
+  );
+  expect(saved.records.slice(0, 2).map((r: any) => r.message.$masterValue.key)).toEqual([3, 2]);
+  await expect(page.getByRole("button", { name: /0 件の問題/ })).toBeVisible();
+
+  // 参照先ジャンプが対象行（2行目以降）を選択状態にする
+  await selectSource("quest");
+  await page.getByRole("button", { name: "参照先へ移動" }).first().click();
+  await expect(page.locator(".file-tab[aria-selected='true']")).toContainText("common");
+  await expect(page.locator(".data-cell.selected-cell")).toHaveCount(1);
+
+  // Explorer で 2 ファイルを Cmd/Ctrl 複数選択しても解除されない
+  const tree = page.locator(".explorer");
+  const modifier = process.platform === "darwin" ? "Meta" : "Control";
+  await tree.locator('.tree-name[title="types"]').click();
+  await tree.locator('.tree-name[title="types/rarity.yaml"]').click();
+  await tree.locator('.tree-name[title="types/item-flags.yaml"]').click({ modifiers: [modifier] });
+  await expect(tree.locator(".ant-tree-node-selected")).toHaveCount(2);
+});
+
+test("モーダル表示中のTauriショートカットは背後セッションを変更しない", async () => {
+  await selectSource("announcement");
+  const msg = page.getByLabel("message 行1", { exact: true });
+  await msg.fill("モーダル前編集");
+  await msg.press("Enter");
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  await page.getByRole("button", { name: "関数列を追加", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.evaluate(() => (window as any).__command("undo"));
+  await page.evaluate(() => (window as any).__command("close-file"));
+  await page.getByRole("button", { name: /キャンセル|取\s*消/ }).click();
+  await page.getByRole("tab", { name: "データ", exact: true }).click();
+  await expect(page.getByLabel("message 行1", { exact: true })).toHaveValue("モーダル前編集");
+});
+
+test("OSのprefers-reduced-motion変更に動的追従し、ダークモード動的書式背景で文字コントラストを保つ", async () => {
+  // 初期状態（motion: "system"）でOS設定を後からreduceにすると即時追従する
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+
+  // OSがreduceでも、ユーザーが明示的に「ON」を選ぶとモーションが有効化される
+  await page.evaluate(() => (window as any).__command("editor-settings"));
+  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
+  await settings.getByRole("radiogroup", { name: "モーション" }).getByText("ON", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+  await settings.getByRole("radiogroup", { name: "モーション" }).getByText("OS設定", { exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "false");
+
+  // ダークテーマで drop テーブルを開き、#EAF3F8 偶数行の文字色が濃色で高コントラストであることを検証
+  await settings.getByText("ダーク", { exact: true }).click();
+  await settings.locator(".ant-drawer-close").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+
+  await page.locator('.tree-name[title="drop"]').click();
+  await page.locator('.tree-name[title="drop/drop.yaml"]').click();
+  const coloredCell = page.locator('.display-cell[data-fill="#EAF3F8"]').first();
+  await expect(coloredCell).toBeVisible();
+  const ink = await coloredCell.getAttribute("data-ink");
+  expect(ink).toBeTruthy();
+  const color = await coloredCell.evaluate((el) => {
+    const input = el.querySelector<HTMLElement>("input, .display-text");
+    return getComputedStyle(input ?? el).color;
+  });
+  // Dark ink on #EAF3F8 (rgb components all < 80, not white text!)
+  const match = color.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(match).toBeTruthy();
+  expect(Number(match![1])).toBeLessThan(80);
+  expect(Number(match![2])).toBeLessThan(80);
+  expect(Number(match![3])).toBeLessThan(80);
+});
+
+test("マージ前QA回帰: 動的書式Select/Switch/Flagsコントラスト・無変更blur dirty解除・構文エラータブ・Escape後Tab・保存連打コアレス・Build名", async () => {
+  // m-6: Buildボタンのアクセシブル名がアイコン混入なしの "Build" であること
+  await expect(page.getByRole("button", { name: "Build", exact: true })).toBeVisible();
+
+  // M-2: 入力してBackspaceで元に戻してblurすると dirty が false へ戻ること
+  await page.evaluate(() => {
+    const log: boolean[] = [];
+    (window as any).__dirtyLog = log;
+    const orig = window.desktop.dirty;
+    window.desktop.dirty = (v: boolean) => {
+      log.push(v);
+      orig(v);
+    };
+  });
+  const msg = page.getByLabel("message 行1", { exact: true });
+  await msg.click();
+  await page.keyboard.type("X");
+  await page.keyboard.press("Backspace");
+  await msg.blur();
+  const dirtyLog = await page.evaluate(() => (window as any).__dirtyLog as boolean[]);
+  expect(dirtyLog.at(-1)).toBe(false);
+
+  // M-4: Escape後にTabで検索欄ではなく次のセルへ移動すること
+  await page.getByLabel("id 行1", { exact: true }).click();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Tab");
+  await expect(page.locator(".data-cell.selected-cell")).toHaveAttribute("data-column-index", "1");
+
+  // m-2: 低速保存中の保存連打は不要な重複IPCを実行しない
+  let release!: () => void;
+  saveGate = new Promise<void>((r) => {
+    release = r;
+  });
+  await msg.fill("コアレス確認");
+  await msg.press("Enter");
+  await page.evaluate(() => {
+    (window as any).__command("save");
+    (window as any).__command("save");
+    (window as any).__command("save");
+  });
+  await expect.poll(() => calls.filter((c) => c === "save").length).toBe(1);
+  release();
+  await expect(page.getByRole("status", { name: "保存済み", exact: true })).toBeVisible();
+  await page.waitForTimeout(200);
+  expect(calls.filter((c) => c === "save")).toHaveLength(1);
+  saveGate = undefined;
+
+  // M-3: YAML構文エラー時はソースタブがアクティブ固定され他タブが無効化・エラーバナー表示される
+  await page.getByRole("tab", { name: /ソース/ }).click();
+  const raw = page.getByLabel("YAMLソース", { exact: true });
+  await raw.fill("kind: schema\nfields: [unclosed");
+  await raw.blur();
+  await expect(page.getByText("YAML構文エラーのためソース表示になっています")).toBeVisible();
+  await expect(page.getByRole("tab", { name: "データ", exact: true })).toHaveAttribute("aria-disabled", "true");
+  await expect(page.getByRole("tab", { name: /ソース/ })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("button", { name: "元に戻す", exact: true }).click();
+  await expect(page.getByRole("tab", { name: "データ", exact: true })).not.toHaveAttribute("aria-disabled", "true");
+
+  // M-1: ダークモードで背景色のみ動的書式(#EAF3F8)のEnum/Flags/Bool(False)セルが濃色文字で読めること
+  await page.evaluate(() => (window as any).__command("editor-settings"));
+  const settings = page.getByRole("dialog", { name: "エディター設定", exact: true });
+  await settings.getByText("ダーク", { exact: true }).click();
+  await settings.locator(".ant-drawer-close").click();
+
+  await selectSource("schema");
+  await page.getByRole("button", { name: "表示設定", exact: true }).click();
+  await page.getByRole("button", { name: "テーブル書式を追加", exact: true }).click();
+  const rule = page.getByRole("dialog", { name: "テーブル書式の編集" });
+  await rule.getByLabel("テーブル書式の名前").fill("明背景テスト");
+  await rule.getByLabel("テーブル書式のコード").fill('return { backgroundColor: "#EAF3F8" };');
+  await rule.getByRole("button", { name: /^適\s*用$/ }).click();
+  await page.getByRole("tab", { name: "データ", exact: true }).click();
+  await expect(page.locator('.display-cell[data-fill="#EAF3F8"]').first()).toBeVisible();
+
+  // Enum(rarity)のテキスト色が濃色（r,g,b < 80）
+  const rarityColor = await page
+    .locator('[data-column-index="3"] .display-cell[data-fill="#EAF3F8"] .ant-select-content, [data-column-index="3"] .display-cell[data-fill="#EAF3F8"] .ant-select-selection-item')
+    .first()
+    .evaluate((el) => getComputedStyle(el).color);
+  const rm = rarityColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(rm).toBeTruthy();
+  expect(Math.max(Number(rm![1]), Number(rm![2]), Number(rm![3]))).toBeLessThan(80);
+
+  // Bool(False)のテキスト色が濃色
+  const uncheckedColor = await page
+    .locator('[data-column-index="4"] .display-cell[data-fill="#EAF3F8"] .ant-switch:not(.ant-switch-checked) .ant-switch-inner-unchecked')
+    .first()
+    .evaluate((el) => getComputedStyle(el).color);
+  const um = uncheckedColor.match(/rgb\((\d+),\s*(\d+),\s*(\d+)\)/);
+  expect(um).toBeTruthy();
+  expect(Math.max(Number(um![1]), Number(um![2]), Number(um![3]))).toBeLessThan(80);
+
+  // ビルドドロワーをEscapeで閉じた後にフォーカスが閉じたドロワーへ置き去りにならないこと
+  await page.getByRole("button", { name: "ビルドの操作", exact: true }).click();
+  await page.getByRole("menuitem", { name: "実行結果を表示" }).click();
+  await expect(page.getByRole("dialog", { name: "Build / Publish" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog", { name: "Build / Publish" })).toBeHidden();
+  const strandedInClosedDrawer = await page.evaluate(
+    () => Boolean(document.activeElement?.closest(".ant-drawer:not(.ant-drawer-open)")),
+  );
+  expect(strandedInClosedDrawer).toBe(false);
+
+  // モーションOFF時にプレビュータブの置換・タブ終了がinertなゾンビタブを残さず即座に破棄されること
+  await page.getByRole("button", { name: "モーション: ON", exact: true }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-reduced-motion", "true");
+  await selectSource("rarity");
+  await selectSource("quest");
+  await expect(page.locator(".file-tab-slot[inert]")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "rarity", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "questを閉じる", exact: true }).click();
+  await expect(page.locator(".file-tab-slot[inert]")).toHaveCount(0);
+  await expect(page.getByRole("tab", { name: "quest", exact: true })).toHaveCount(0);
 });

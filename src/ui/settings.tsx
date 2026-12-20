@@ -1,5 +1,5 @@
 import { NamespaceSettings } from "./namespace-settings";
-import React, { useRef } from "react";
+import React, { useMemo, useRef } from "react";
 import { identity, withIdentity } from "../core/identity";
 import { useEditing } from "./editing";
 import { DefinitionItem } from "./definition-item";
@@ -37,17 +37,23 @@ export function Settings({
         [name]: withIdentity(config.profiles[name], profile),
       },
     });
-  const tags = [
-    ...new Set(
-      snapshot.sources.flatMap((s) =>
-        Array.isArray(s.data?.records)
-          ? s.data.records.flatMap((r: any) => r?.$tags ?? [])
-          : [],
-      ),
-    ),
-  ].map((value) => ({ value: String(value), label: String(value) }));
+  const tags = useMemo(
+    () =>
+      open
+        ? [
+            ...new Set(
+              snapshot.sources.flatMap((s) =>
+                Array.isArray(s.data?.records)
+                  ? s.data.records.flatMap((r: any) => r?.$tags ?? [])
+                  : [],
+              ),
+            ),
+          ].map((value) => ({ value: String(value), label: String(value) }))
+        : [],
+    [open, snapshot.sources],
+  );
   return (
-    <Drawer title="プロジェクト設定" width={540} open={open} onClose={close}>
+    <Drawer title="プロジェクト設定" size={540} open={open} onClose={close}>
       <div className="settings-content">
         <Card size="small" title="プロジェクト">
           <label>名前</label>

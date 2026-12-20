@@ -3,8 +3,9 @@ import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
 import os from "node:os";
-import { loadWorkspace } from "../desktop/files";
+import { digest, loadWorkspace } from "../desktop/files";
 import {
+  generate,
   buildWorkspace,
   publishBuild,
   dotnetExecutable,
@@ -53,6 +54,23 @@ records:
         ),
       );
       assert.equal(result.records, 14);
+      assert.match(
+        await fs.readFile(
+          path.join(result.directory, "Generated/MasterMemory.Options.g.cs"),
+          "utf8",
+        ),
+        /MasterMemoryGeneratorOptions.*Masterdata\.Generated/,
+      );
+      for (const binary of [
+        "SOURCES/output",
+        ".MasterData/sub",
+        "MASTERDATA.TOML",
+      ]) {
+        await assert.rejects(
+          publishBuild(result, root, { csharp: "", binary }),
+          /編集元/,
+        );
+      }
       const dropClass = await fs.readFile(
         path.join(result.directory, "Generated/DropPool.g.cs"), "utf8",
       );
@@ -126,4 +144,101 @@ test("folder namespaces compile and reload references across the cutoff", { time
   assert.match(await read("Item.g.cs"), /global::PjName\.types\.ItemCode/);
   assert.match(await read("Quest.g.cs"), /global::PjName\.Battle\.Item/);
   assert.match(result.log, /PASS MasterMemory build \/ reload/);
+});
+
+test("desktop build stops before generating a project with no tables", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "masterdata-empty-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.writeFile(path.join(root, "masterdata.toml"), "name='empty'\n");
+  const { workspace, project } = await loadWorkspace(
+    path.join(root, "masterdata.toml"),
+  );
+  await assert.rejects(
+    buildWorkspace(workspace, project.snapshot, "", 0),
+    /テーブル/,
+  );
+  await assert.rejects(fs.stat(path.join(root, ".masterdata/builds")), {
+    code: "ENOENT",
+  });
+});
+
+test("desktop codegen protects generated file names and string ValueObject defaults", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "masterdata-generate-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await fs.mkdir(path.join(root, "sources"));
+  await fs.writeFile(path.join(root, "masterdata.toml"), "name='test'\n");
+  await fs.writeFile(
+    path.join(root, "sources/type.yaml"),
+    "kind: type\nname: ItemCode\nvalueObject: {underlying: string}\n",
+  );
+  await fs.writeFile(
+    path.join(root, "sources/item.yaml"),
+    "kind: schema\ntable: item\nfields: [{name: id, type: int}]\nprimaryKey: {fields: [id]}\n",
+  );
+  const { project } = await loadWorkspace(path.join(root, "masterdata.toml"));
+  const output = generate(project.snapshot);
+  assert.match(output.files["ItemCode.g.cs"], /ToString\(\) => Value \?\? ""/);
+  assert.doesNotMatch(output.program, /MasterMemoryGeneratorOptions/);
+  const table = project.snapshot.sources.find((s) => s.data.kind === "schema")!;
+  for (const name of ["ItemCode", "itemcode"]) {
+    table.data.csharpName = name;
+    assert.throws(() => generate(project.snapshot), /重複/);
+  }
+});
+
+test("Tauri runs in-process without bundling a debug CLI sidecar", async () => {
+  const { bundle } = JSON.parse(
+    await fs.readFile("src-tauri/tauri.conf.json", "utf8"),
+  );
+  assert.deepEqual(bundle.externalBin ?? [], []);
+  assert.equal(
+    bundle.resources["../.build/node-license.txt"],
+    "licenses/Node.txt",
+  );
+  const script = await fs.readFile("scripts/prepare-host.mjs", "utf8");
+  assert.doesNotMatch(script, /target\/debug|masterdata-host-\$/);
+});
+
+test("desktop Publish recovers other outputs after a concurrent edit and cleans failed temporary files", async (t) => {
+  const root = await fs.mkdtemp(
+    path.join(os.tmpdir(), "masterdata-publish-rollback-"),
+  );
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const directory = path.join(root, "build");
+  const out = path.join(root, "out");
+  const files = ["A.g.cs", "B.g.cs", "C.g.cs"];
+  await fs.mkdir(path.join(directory, "Generated"), { recursive: true });
+  for (const name of files)
+    await fs.writeFile(path.join(directory, "Generated", name), name);
+  const hashes = Object.fromEntries(
+    files.map((name) => [name, digest(Buffer.from(name).toString("base64"))]),
+  );
+  const result = {
+    directory,
+    revision: 0,
+    profile: "",
+    tables: 3,
+    records: 0,
+    log: "",
+    files,
+    hashes,
+  };
+  const rename = fs.rename;
+  try {
+    fs.rename = (async (from: any, to: any) => {
+      if (String(to).endsWith("C.g.cs")) {
+        await fs.writeFile(path.join(out, "B.g.cs"), "external");
+        throw new Error("injected");
+      }
+      return rename(from, to);
+    }) as typeof fs.rename;
+    await assert.rejects(
+      publishBuild(result, root, { csharp: "out", binary: "" }),
+      /復旧できない/,
+    );
+  } finally {
+    fs.rename = rename;
+  }
+  assert.deepEqual(await fs.readdir(out), ["B.g.cs"]);
+  assert.equal(await fs.readFile(path.join(out, "B.g.cs"), "utf8"), "external");
 });

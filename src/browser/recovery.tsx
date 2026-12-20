@@ -52,7 +52,7 @@ export function BrowserRecovery({ fail }: { fail: (error: unknown) => void }) {
         onCancel={() => {
           if (!status.busy) setDismissed(true);
         }}
-        maskClosable={false}
+        mask={{ closable: false }}
         footer={
           <Space wrap>
             <Button
@@ -100,6 +100,24 @@ export function BrowserRecovery({ fail }: { fail: (error: unknown) => void }) {
         <Typography.Paragraph>
           通常保存を停止しています。外部で変更された内容は上書きしません。権限を拒否した場合は「フォルダのアクセスを再許可」で同じフォルダを選択してください。
         </Typography.Paragraph>
+        {rows.some((row) => row.state === "外部変更" || row.state === "読込不能") && (
+          <Alert
+            type="warning"
+            showIcon
+            style={{ marginBottom: 12 }}
+            title="外部で変更されたファイルがあるため自動復旧を保護停止しています"
+            description={
+              <>
+                復旧情報は安全のため自動削除しません。「復旧JSONをダウンロード」で内容を控えたうえで、外部変更されたファイル（
+                {rows
+                  .filter((row) => row.state === "外部変更" || row.state === "読込不能")
+                  .map((row) => row.path)
+                  .join(", ")}
+                ）の変更を別場所へ退避し、保存前の内容と一致させてから「保存前へ復旧」を再試行してください。
+              </>
+            }
+          />
+        )}
         <Typography.Text code>{recovery?.path}</Typography.Text>
         <div style={{ maxHeight: "40vh", overflow: "auto", marginTop: 16 }}>
           {rows.map((row) => (

@@ -20,17 +20,26 @@ interface Compiled {
   runtime: QuickJSRuntime;
 }
 const mib = 1024 * 1024;
-const moduleReady = () => newQuickJSWASMModuleFromVariant(variant);
+let cachedModule:
+  | ReturnType<typeof newQuickJSWASMModuleFromVariant>
+  | undefined;
+const moduleReady = () =>
+  (cachedModule ??= newQuickJSWASMModuleFromVariant(variant));
 export class DisplayEngine {
   private compiled = new Map<number, Compiled>();
   private failures = new Map<number, string>();
   private deadline = 0;
+  private maxActive: number;
   private constructor(
     private module: Awaited<ReturnType<typeof moduleReady>>,
     private input: DisplayInput,
     private wire: string,
     private guest: string,
-  ) {}
+  ) {
+    // Keep total live guest heap budget <= 48 MiB and per-definition <= 24 MiB
+    // while giving every definition enough headroom even when 32 definitions exist.
+    this.maxActive = Math.max(1, Math.min(this.input.programs.length, 4));
+  }
   static async create(
     input: DisplayInput,
     guest: string,
@@ -53,11 +62,16 @@ export class DisplayEngine {
     return engine;
   }
   private compile(index: number, program: DisplayProgram) {
+    while (this.compiled.size >= this.maxActive) {
+      const oldest = this.compiled.keys().next().value;
+      if (oldest === undefined) break;
+      this.release(oldest);
+    }
     const runtime = this.module.newRuntime();
-    // All per-definition runtimes share the module's allocator. Bound their
-    // combined guest heaps as well as the allocation available to a single script.
+    // All live runtimes share the module's allocator. Bounding maxActive and
+    // per-runtime limit keeps combined guest heaps <= 48 MiB (<= 24 MiB each).
     runtime.setMemoryLimit(
-      Math.min(24 * mib, Math.floor((48 * mib) / this.input.programs.length)),
+      Math.min(24 * mib, Math.floor((48 * mib) / this.maxActive)),
     );
     runtime.setMaxStackSize(256 * 1024);
     runtime.setInterruptHandler(() => performance.now() >= this.deadline);
@@ -72,13 +86,16 @@ export class DisplayEngine {
         setup.error.dispose();
         throw new Error("表示VMを初期化できません。");
       }
-      const args = [
-        this.wire,
-        JSON.stringify(this.input.columns),
-        program.script,
-        program.kind,
-      ].map((s) => context.newString(s));
+      const args: QuickJSHandle[] = [];
       try {
+        for (const s of [
+          this.wire,
+          JSON.stringify(this.input.columns),
+          program.script,
+          program.kind,
+        ]) {
+          args.push(context.newString(s));
+        }
         const result = context.callFunction(
           setup.value,
           context.undefined,

@@ -65,6 +65,9 @@ fn not_yet_aligned_yaml_is_read_by_one_side_only() {
         let result = read(yaml);
         if result.is_ok() != (case["reads"] == "rust") {
             wrong.push(format!("{}: {yaml:?} → {result:?}（読むのは {} だけのはず）", case["name"], case["reads"]));
+        } else if case["reads"] == "rust" && !case["value"].is_null() && result.as_ref().ok() != Some(&case["value"]) {
+            // 読む側が読む値が決まっている例は、その値も確かめる。
+            wrong.push(format!("{}: {yaml:?} → {result:?}（期待: {}）", case["name"], case["value"]));
         }
     }
     assert!(wrong.is_empty(), "\n{}", wrong.join("\n"));

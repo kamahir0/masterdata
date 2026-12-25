@@ -47,10 +47,13 @@ test("読めない YAML を構文エラーにする", () => {
 
 test("まだそろっていない書き方は片方だけが読む", () => {
   const wrong: string[] = [];
-  for (const { name, yaml, reads } of corpus.notAligned) {
+  for (const { name, yaml, reads, value } of corpus.notAligned) {
     const result = read(yaml);
     if ("value" in result !== (reads === "ts"))
       wrong.push(`${name}: ${show(yaml)} → ${show(result)}（読むのは ${reads} だけのはず）`);
+    // 読む側が読む値が決まっている例は、その値も確かめる。
+    else if (reads === "ts" && value !== undefined && show(result) !== show({ value }))
+      wrong.push(`${name}: ${show(yaml)} → ${show(result)}（期待: ${show(value)}）`);
   }
   assert.deepEqual(wrong, []);
 });

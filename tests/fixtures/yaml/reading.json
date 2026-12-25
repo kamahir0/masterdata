@@ -1,5 +1,5 @@
 {
-  "about": "YAML の読み取りの共通の例。Rust（src-tauri/tests/yaml_corpus.rs）と TypeScript（tests/yaml-corpus.test.ts）が同じファイルを読む。same はどちらもその値に読む、rejected はどちらも構文エラーにする、notAligned は reads に書いた側だけが読む。値の int は整数、float は小数、seq は配列、map は順序つきのキーと値の組。",
+  "about": "YAML の読み取りの共通の例。Rust（src-tauri/tests/yaml_corpus.rs）と TypeScript（tests/yaml-corpus.test.ts）が同じファイルを読む。same はどちらもその値に読む、rejected はどちらも構文エラーにする、notAligned は reads に書いた側だけが読む（value があれば、その値に読む）。値の int は整数、float は小数、seq は配列、map は順序つきのキーと値の組。",
   "same": [
     {"name": "値のないキーは null", "yaml": "v:\n", "value": {"map": [["v", null]]}},
     {"name": "null は null", "yaml": "v: null\n", "value": {"map": [["v", null]]}},
@@ -115,7 +115,17 @@
     {"name": "最上位が文字列", "yaml": "just a string\n", "value": "just a string"},
     {"name": "空の文書は null", "yaml": "", "value": null},
     {"name": "コメントだけの文書は null", "yaml": "# only\n", "value": null},
-    {"name": "JSON の文書", "yaml": "{\"a\": 1, \"b\": [true, null, \"x\"], \"c\": {\"d\": 1.5}}\n", "value": {"map": [["a", {"int": "1"}], ["b", {"seq": [true, null, "x"]}], ["c", {"map": [["d", {"float": 1.5}]]}]]}}
+    {"name": "JSON の文書", "yaml": "{\"a\": 1, \"b\": [true, null, \"x\"], \"c\": {\"d\": 1.5}}\n", "value": {"map": [["a", {"int": "1"}], ["b", {"seq": [true, null, "x"]}], ["c", {"map": [["d", {"float": 1.5}]]}]]}},
+    {"name": "かっこの中の最後の値の後の空行", "yaml": "tags: [\n  a,\n  b\n\n]\n", "value": {"map": [["tags", {"seq": ["a", "b"]}]]}},
+    {"name": "かっこの中で空行の後にカンマが来る", "yaml": "v: [1\n\n  , 2]\n", "value": {"map": [["v", {"seq": [{"int": "1"}, {"int": "2"}]}]]}},
+    {"name": "値の次の行が空白とタブだけ", "yaml": "a: 1\n \t\nb: 2\n", "value": {"map": [["a", {"int": "1"}], ["b", {"int": "2"}]]}},
+    {"name": "値の次の行がタブの後ろのコメント", "yaml": "a: 1\n \t# c\nb: 2\n", "value": {"map": [["a", {"int": "1"}], ["b", {"int": "2"}]]}},
+    {"name": "字下げした開始の印は文字列", "yaml": " ---\n", "value": "---"},
+    {"name": "空行の後の BOM", "yaml": "\n﻿a: 1\n", "value": {"map": [["a", {"int": "1"}]]}},
+    {"name": "ハイフンの後がタブだけの行", "yaml": "-\t\n  a: 1\n", "value": {"seq": [{"map": [["a", {"int": "1"}]]}]}},
+    {"name": "かっこの中でコロンの後に空白がないキー", "yaml": "v: {a:1, b:true, c:x y, 007:-1}\n", "value": {"map": [["v", {"map": [["a", {"int": "1"}], ["b", true], ["c", "x y"], ["007", {"int": "-1"}]]}]]}},
+    {"name": "かっこの中でコロンの後に空白がないキーの値の中のコロン", "yaml": "v: {a:1:2, url:http://x}\n", "value": {"map": [["v", {"map": [["a", "1:2"], ["url", "http://x"]]}]]}},
+    {"name": "かっこの中でコロンの後に空白がなく値が引用符で始まるキー", "yaml": "v: {id:1, name:\"x y\", s:'it''s', e:\"a\\tb\"}\n", "value": {"map": [["v", {"map": [["id", {"int": "1"}], ["name", "x y"], ["s", "it's"], ["e", "a\tb"]]}]]}}
   ],
   "rejected": [
     {"name": "アンカーとエイリアス", "yaml": "a: &x 1\nb: *x\n"},
@@ -133,7 +143,10 @@
     {"name": "YAML の版の指定", "yaml": "%YAML 1.2\n---\na: 1\n"},
     {"name": "2つ目の開始の印", "yaml": "---\n---\na: 1\n"},
     {"name": "かっこの中の値のないキー", "yaml": "v: {a, b: 1}\n"},
-    {"name": "終了の印の後ろの内容", "yaml": "a: 1\n...\ngarbage here\n"}
+    {"name": "かっこの中で空白なしのコロンで分けたキーの重複", "yaml": "v: {a:1, a: 2}\n"},
+    {"name": "終了の印の後ろの内容", "yaml": "a: 1\n...\ngarbage here\n"},
+    {"name": "ハイフンと入れ子のハイフンの間のタブ", "yaml": "- \t- x\n"},
+    {"name": "かっこの中で空行とコメントをはさんで続ける値", "yaml": "v: [a\n\n  # c\n  b]\n"}
   ],
   "notAligned": [
     {"name": "型を指定するタグ", "yaml": "v: !!str 123\n", "reads": "rust", "why": "Rust は「!!str 123」という文字列として読む。TypeScript は、タグを使えないものとして止める"},
@@ -144,10 +157,16 @@
     {"name": "予約された記号で始まる値", "yaml": "v: @x\n", "reads": "rust", "why": "Rust は「@x」という文字列として読む。@ と ` と % で始まる値が当たる"},
     {"name": "かっこの中の疑問符のキー", "yaml": "v: {? x: 1}\n", "reads": "rust", "why": "Rust は「? x」というキーとして読む"},
     {"name": "開始の印と同じ行の内容", "yaml": "--- a\n", "reads": "ts", "why": "Rust は構文エラーにする"},
-    {"name": "かっこの中でコロンの後に空白がないキー", "yaml": "v: {a:1}\n", "reads": "rust", "why": "Rust は a と 1 に分けて読む。YAML の決まりでは「a:1」というキーで、TypeScript は値のないキーとして止める"},
+    {"name": "かっこの中でコロンの後に空白がなく引用符の中にカンマがある値", "yaml": "v: {a:\"x, y\"}\n", "reads": "rust", "why": "Rust は a と「x, y」に分けて読む。YAML の決まりでは引用符は値の始まりにならず、TypeScript はカンマで切って、値のないキーとして構文エラーにする。引用符の中にカンマ、かっこ、「 #」がある形と、値が記号（& * ! | > % @ ` : , ? #）で始まる形が当たる", "value": {"map": [["v", {"map": [["a", "x, y"]]}]]}},
+    {"name": "かっこの中でコロンの後に空白がなく引用符の中にコロンと空白がある値", "yaml": "v: {a:\"x: y\"}\n", "reads": "rust", "why": "Rust は a と「x: y」に分けて読む。TypeScript のライブラリは、引用符の途中までをキーとして読むので、構文エラーにする", "value": {"map": [["v", {"map": [["a", "x: y"]]}]]}},
     {"name": "ハイフンの後のタブ", "yaml": "-\tx\n", "reads": "ts", "why": "Rust は構文エラーにする"},
     {"name": "かっこの中の値を空行をはさんで続ける", "yaml": "v: [a\n\n  b]\n", "reads": "ts", "why": "Rust は構文エラーにする"},
-    {"name": "続きのキーがハイフンの2つ右にある配列", "yaml": "-  a: 1\n  z: 2\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので読み続ける"},
+    {"name": "続きのキーがハイフンの2つ右にある配列", "yaml": "-  a: 1\n  z: 2\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", {"int": "1"}], ["z", {"int": "2"}]]}]}},
+    {"name": "続きのキーがハイフンの2つ右にあり最初のキーの値が入れ子の配列", "yaml": "-  a:\n     x: 1\n  b: 2\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", {"map": [["x", {"int": "1"}]]}], ["b", {"int": "2"}]]}]}},
+    {"name": "続きのキーがハイフンの2つ右にあり最初のキーの値が配列の配列", "yaml": "-  a:\n    - 1\n  b: 2\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", {"seq": [{"int": "1"}]}], ["b", {"int": "2"}]]}]}},
+    {"name": "ハイフンの後の空白が多く値の続きがキーと同じ位置にある配列", "yaml": "-   a: x\n    y\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", "x y"]]}]}},
+    {"name": "ハイフンの後の空白が多く複数行の値がキーと同じ位置にある配列", "yaml": "-   a: |\n    text\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", "text\n"]]}]}},
+    {"name": "ハイフンの後の空白が多く複数行の値の後にキーが続く配列", "yaml": "-   a: >\n    t\n  b: 1\n", "reads": "rust", "why": "YAML としては字下げが合っていないが、Rust は前から読めていたので、同じ値に読み続ける", "value": {"seq": [{"map": [["a", "t\n"], ["b", {"int": "1"}]]}]}},
     {"name": "疑問符で始まる行のキー", "yaml": "? a: 1\n", "reads": "rust", "why": "Rust は「? a」というキーとして読む"},
     {"name": "アンカーの記号で始まるキー", "yaml": "&a: 1\n", "reads": "rust", "why": "Rust は「&a」というキーとして読む"},
     {"name": "次の行から始まる複数行の値", "yaml": "v:\n  a\n  b\n", "reads": "ts", "why": "Rust は構文エラーにする"},

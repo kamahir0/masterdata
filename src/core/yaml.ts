@@ -39,6 +39,26 @@ const trimPlain = (text: string) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "")
 const keyName = (key: Scalar) =>
   key.type === Scalar.PLAIN ? trimPlain(key.source ?? "") : String(key.value);
 
+// 元の文字列が source の、引用符のないスカラーを作る。
+function plainScalar(source: string, value: unknown) {
+  const node = new Scalar(value);
+  node.type = Scalar.PLAIN;
+  node.source = source;
+  return node;
+}
+
+// {a:1} や {a:"x"} の、コロンの後ろを値として読む。引用符が閉じていないなど、
+// 1つの値として読めないものは undefined。
+function flowValue(text: string) {
+  if (!/^["']/.test(text)) return plainScalar(text, resolvePlain(trimPlain(text)));
+  if (!/^(?:"(?:[^"\\]|\\.)*"|'(?:[^']|'')*')$/.test(text)) return undefined;
+  const quoted = parseDocument(text);
+  const node = quoted.contents;
+  return quoted.errors.length === 0 && isScalar(node) && node.type !== Scalar.PLAIN
+    ? node
+    : undefined;
+}
+
 // ライブラリがこのスカラーを書き直しても、元と同じ文字列になるか。
 const scratch = new Document();
 function writtenAsIs(node: Scalar) {
@@ -95,7 +115,7 @@ function readDocument(input: string) {
       unsupported(map);
       const seen = new Set<string>();
       for (const pair of map.items) {
-        const key: any = pair.key;
+        let key: any = pair.key;
         // かっこの中の「?」は、行の先頭の印として残る。
         const token = (pair as any).srcToken;
         if (
@@ -107,12 +127,32 @@ function readDocument(input: string) {
           problems.push("キーに配列やマップは使えません。");
           continue;
         }
-        const name = keyName(key);
-        // かっこの中の {a:1} を、ライブラリは「a:1」というキーと読み、Rust 側は a と 1 に分ける。
-        // 値のないキーは Rust 側も読まないので、どちらの値にも読まずに止める。
-        if (map.flow && pair.value === null)
+        let name = keyName(key);
+        // かっこの中の {a:1} を、ライブラリは「a:1」という値のないキーと読み、Rust 側は a と 1 に分ける。
+        // Rust 側と同じに分けられる形（値が記号で始まらない）は、同じに分けて読む。
+        // 構文エラーにすると、Desktop の保存がファイル全体を値から書き直し、コメントが消える。
+        // ほかの値のないキーは Rust 側も読まないので、どちらの値にも読まずに止める。
+        // 経緯: align-yaml-reading / テスト: YAML の読み取りが共通の例と同じ値になる
+        if (map.flow && pair.value === null) {
+          const split =
+            key.type === Scalar.PLAIN
+              ? /^([^:\n]*):([^\s&*!|>%@`:,?#][^\n]*)$/.exec(name)
+              : null;
+          const value =
+            split && trimPlain(split[1]) !== "" ? flowValue(split[2]) : undefined;
+          if (split && value) {
+            name = trimPlain(split[1]);
+            key = pair.key = plainScalar(name, name);
+            pair.value = value;
+          } else
+            problems.push(
+              `かっこの中のキー「${name}」に値がありません。コロンの後には空白を入れてください。`,
+            );
+        }
+        // {a:"x: y"} を、ライブラリは「a:"x」というキーと「y"」という値に読み、Rust 側は a と「x: y」に読む。
+        else if (map.flow && key.type === Scalar.PLAIN && /:["']/.test(name))
           problems.push(
-            `かっこの中のキー「${name}」に値がありません。コロンの後には空白を入れてください。`,
+            `かっこの中のキー「${name}」を読めません。コロンの後には空白を入れてください。`,
           );
         // ライブラリは、キーを自分の読んだ値から書き直す（007 は 7、0x1F は 0x1f になる）。
         // 名前が変わってしまうキーだけ文字列にして、保存で引用符つきの同じ名前になるようにする。

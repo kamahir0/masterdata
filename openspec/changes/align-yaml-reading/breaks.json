@@ -1,0 +1,30 @@
+[
+  {
+    "file": "src/core/yaml.ts",
+    "from": "node.value = resolvePlain(node.source);",
+    "to": "node.value = node.value;",
+    "test": "YAML の読み取りが共通の例と同じ値になる",
+    "confirmed": "895a079fa2ae"
+  },
+  {
+    "file": "src/core/yaml.ts",
+    "from": "key.value = name;",
+    "to": "void name;",
+    "test": "共通の例を書き直しても同じ値に読める",
+    "confirmed": "059c4910ec15"
+  },
+  {
+    "file": "src/core/yaml.ts",
+    "from": "const parsed = original === undefined ? undefined : readDocument(original);",
+    "to": "const parsed = original === undefined ? undefined : { doc: parseDocument(original, { intAsBigInt: true, keepSourceTokens: true }), problems: [] as string[] };",
+    "test": "共通の例を書き直しても同じ値に読める",
+    "confirmed": "57229871da25"
+  },
+  {
+    "file": "src-tauri/src/yaml.rs",
+    "from": "        .filter(|digits| digits.chars().all(|c| c.is_ascii_hexdigit()));",
+    "to": "        ;",
+    "test": "yaml_reading_matches_the_shared_examples",
+    "confirmed": "432d984d90a5"
+  }
+]

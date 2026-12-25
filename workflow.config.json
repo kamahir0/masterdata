@@ -9,6 +9,11 @@
       "tests": "^tests/.*\\.test\\.(ts|mjs)$",
       "run": "tsx --test --test-reporter=spec --test-name-pattern='^{test}$' tests/*.test.ts tests/*.test.mjs",
       "failed": "^✖ {test} "
+    },
+    {
+      "tests": "^src-tauri/tests/.*\\.rs$",
+      "run": "CARGO_TARGET_DIR=target TAURI_CONFIG='{\"bundle\":{\"externalBin\":[],\"resources\":[]}}' cargo test --manifest-path src-tauri/Cargo.toml --locked --test '*' {test}",
+      "failed": "^test {test} \\.\\.\\. FAILED"
     }
   ],
   "verify": [

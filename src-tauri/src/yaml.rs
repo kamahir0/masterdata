@@ -783,10 +783,29 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
             continue;
         }
         if !seen_content && (rest == "---" || rest.starts_with("--- ")) {
+            // Content may follow the start marker on its line. Skipping the
+            // line would drop it without a word.
+            let text = rest[3..].trim_matches(separation);
+            if !text.is_empty() && !text.starts_with('#') {
+                return Err("文書の開始の印（---）と同じ行に内容を書く形はサポートしていません。".to_string());
+            }
             idx += 1;
             continue;
         }
-        if rest == "..." {
+        // The end marker stands at the start of a line. Indented, "..." is a value.
+        if indent == 0 && (rest == "..." || rest.starts_with("... ") || rest.starts_with("...\t")) {
+            // The editor's YAML library reports text after the end marker as a
+            // second document. Reading only the first part would hide it. Only
+            // comments may follow; the editor itself writes "... # comment".
+            let comment_or_blank = |text: &str| {
+                let text = text.trim_matches(separation);
+                text.is_empty() || text.starts_with('#')
+            };
+            if !comment_or_blank(&rest[3..])
+                || !raw_lines[idx + 1..].iter().all(|line| comment_or_blank(line))
+            {
+                return Err("文書の終了の印（...）の後ろに内容があります。".to_string());
+            }
             break;
         }
         seen_content = true;
@@ -816,13 +835,21 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
             content.push_str(part);
             comment = next_comment;
         }
-        let item = content.strip_prefix("- ").unwrap_or(&content);
+        // One line can open several nested sequences ("- - value").
+        let mut item = content.as_str();
+        while let Some(rest) = item.strip_prefix("- ") {
+            item = rest.trim_start_matches(' ');
+        }
+        let dashes = content.len() - item.len();
         let pair = split_key_value(item)?;
         let header = pair.as_ref().map(|(_, _, v)| v.as_str()).unwrap_or(item);
+        // A continuation line must be indented past the key, or past the
+        // innermost dash when the item is a bare scalar. Otherwise the next
+        // item of a nested sequence would be folded into this value.
         let parent = if pair.is_some() {
-            indent + content.len() - item.len()
+            indent + dashes
         } else {
-            indent
+            indent + dashes.saturating_sub(2)
         };
         if header.starts_with(['|', '>']) {
             let text = block_scalar(&raw_lines, &mut idx, parent, header)?;
@@ -1012,37 +1039,80 @@ fn parse_block_node(
     Ok(node)
 }
 
+// The text of a sequence item and the column where it starts, counted from
+// the dash. Other tools write more than one space after the dash.
+fn after_dash(content: &str) -> (&str, usize) {
+    if content == "-" {
+        return ("", 2);
+    }
+    let rest = &content[2..];
+    let text = rest.trim_start_matches(separation);
+    (text.trim_end_matches(separation), 2 + rest.len() - text.len())
+}
+
 fn parse_block_seq(
     lines: &[LineInfo],
     pos: &mut usize,
     seq_indent: usize,
+    first_item_comments: Vec<String>,
+) -> Result<AstNode, String> {
+    parse_block_seq_from(lines, pos, seq_indent, first_item_comments, None)
+}
+
+// `inline_first` is the text after the dash of a first item that shares its
+// line with the dash of the enclosing sequence ("- - value").
+fn parse_block_seq_from(
+    lines: &[LineInfo],
+    pos: &mut usize,
+    seq_indent: usize,
     mut first_item_comments: Vec<String>,
+    mut inline_first: Option<(&str, Option<String>)>,
 ) -> Result<AstNode, String> {
     let mut items = Vec::new();
-    while *pos < lines.len() {
-        let mut item_comments = std::mem::take(&mut first_item_comments);
-        item_comments.extend(collect_comments(lines, pos, seq_indent));
-        if *pos >= lines.len() {
-            break;
-        }
-        let line = &lines[*pos];
-        if line.indent < seq_indent {
-            break;
-        }
-        if line.indent > seq_indent {
-            return Err(format!("リスト要素のインデントが不正です: {}", line.content));
-        }
-        if !is_seq_line(&line.content) {
-            break;
-        }
-
-        let after_dash = if line.content == "-" {
-            ""
-        } else {
-            line.content[2..].trim_matches(separation)
+    loop {
+        let (content, line_comment, item_comments) = match inline_first.take() {
+            Some((content, comment)) => (content, comment, std::mem::take(&mut first_item_comments)),
+            None => {
+                if *pos >= lines.len() {
+                    break;
+                }
+                let mut item_comments = std::mem::take(&mut first_item_comments);
+                item_comments.extend(collect_comments(lines, pos, seq_indent));
+                if *pos >= lines.len() {
+                    break;
+                }
+                let line = &lines[*pos];
+                if line.indent < seq_indent {
+                    break;
+                }
+                if line.indent > seq_indent {
+                    return Err(format!("リスト要素のインデントが不正です: {}", line.content));
+                }
+                if !is_seq_line(&line.content) {
+                    break;
+                }
+                let line_comment = line.comment.clone();
+                *pos += 1;
+                (line.content.as_str(), line_comment, item_comments)
+            }
         };
-        let line_comment = line.comment.clone();
-        *pos += 1;
+        let (after_dash, offset) = after_dash(content);
+        let item_indent = seq_indent + offset;
+
+        if is_seq_line(after_dash) {
+            // The editor writes a sequence inside a sequence as "- - value".
+            // Read as a scalar, it would silently turn into the text "- value".
+            let mut nested = parse_block_seq_from(
+                lines,
+                pos,
+                item_indent,
+                Vec::new(),
+                Some((after_dash, line_comment)),
+            )?;
+            nested.comment_before = item_comments;
+            items.push(nested);
+            continue;
+        }
 
         if after_dash.is_empty() {
             let child_comments = collect_comments(lines, pos, seq_indent + 1);
@@ -1067,9 +1137,9 @@ fn parse_block_seq(
 
         if let Some((k, k_style, v_rest)) = split_key_value(after_dash)? {
             let first_entry =
-                parse_map_entry_from_parts(lines, pos, seq_indent + 2, k, k_style, &v_rest, line_comment)?;
+                parse_map_entry_from_parts(lines, pos, item_indent, k, k_style, &v_rest, line_comment)?;
             let map_node =
-                parse_block_map(lines, pos, seq_indent + 2, item_comments, Some(first_entry))?;
+                parse_block_map(lines, pos, item_indent, item_comments, Some(first_entry))?;
             items.push(map_node);
         } else {
             let mut item_node = parse_inline_value(after_dash)?;
@@ -1248,7 +1318,13 @@ fn parse_plain_scalar(trimmed: &str) -> AstNode {
             },
         };
     }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    // from_str_radix also accepts a sign, which would read "0x-1F" as -31.
+    // 経緯: align-yaml-reading / テスト: yaml_reading_matches_the_shared_examples
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .filter(|digits| digits.chars().all(|c| c.is_ascii_hexdigit()));
+    if let Some(hex) = hex {
         if let Ok(n) = i128::from_str_radix(hex, 16) {
             return AstNode {
                 comment_before: Vec::new(),

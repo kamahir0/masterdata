@@ -189,3 +189,58 @@ mod namespace_tests {
         assert!(read_config("name = 'bad'\n[namespaces]\nroot = 'Pj.class'").is_err());
     }
 }
+
+#[cfg(test)]
+mod order_tests {
+    use super::*;
+
+    // The file order is what the browser editor shows and writes. Reading or
+    // saving on the native side must not sort profiles or keys by name.
+    #[test]
+    fn profiles_and_keys_keep_the_file_order_on_read_and_write() {
+        let text = "name = 'App'\nzeta = 1\n\n[publish]\ncsharp = 'out/cs'\nbinary = 'out/data.bytes'\n\n[profiles.production]\ninclude = []\nexclude = ['debug']\nnote = 'kept'\n\n[profiles.development]\ninclude = []\nexclude = []\n\n[profiles.alpha]\ninclude = ['a']\nexclude = []\n";
+        let mut config = read_config(text).unwrap();
+        let names = |c: &Config| c.profiles.keys().cloned().collect::<Vec<_>>();
+        assert_eq!(names(&config), ["production", "development", "alpha"]);
+
+        config.name = "Renamed".into();
+        config.profiles.insert(
+            "beta".into(),
+            Profile {
+                include: vec!["b".into()],
+                exclude: vec![],
+            },
+        );
+        let saved = write_config(&config, Some(text)).unwrap();
+        let reread = read_config(&saved).unwrap();
+        assert_eq!(reread, config);
+        assert_eq!(
+            names(&reread),
+            ["production", "development", "alpha", "beta"]
+        );
+        let position = |needle: &str| saved.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        let order = [
+            "name =",
+            "zeta =",
+            "[publish]",
+            "csharp =",
+            "binary =",
+            "[profiles.production]",
+            "note =",
+            "[profiles.development]",
+            "[profiles.alpha]",
+            "[profiles.beta]",
+        ];
+        for pair in order.windows(2) {
+            assert!(position(pair[0]) < position(pair[1]), "{pair:?}\n{saved}");
+        }
+
+        // A new project starts in the same order as the browser editor writes.
+        let created = write_config(&default_config("New"), None).unwrap();
+        let position = |needle: &str| created.find(needle).unwrap_or_else(|| panic!("{needle}"));
+        assert!(position("name =") < position("[publish]"));
+        assert!(position("[publish]") < position("[profiles.production]"));
+        assert!(position("csharp =") < position("binary ="));
+        assert!(position("include =") < position("exclude ="));
+    }
+}

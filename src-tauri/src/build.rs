@@ -706,7 +706,7 @@ pub fn build_workspace(
     fs::write(directory.join("input.json"), &generated.input).map_err(|e| e.to_string())?;
     fs::write(
         directory.join("Builder.csproj"),
-        format!(r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RootNamespace>{}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>"#, snapshot.config.namespaces.clone().unwrap_or_default().root),
+        format!(r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>{}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>"#, snapshot.config.namespaces.clone().unwrap_or_default().root),
     )
     .map_err(|e| e.to_string())?;
 

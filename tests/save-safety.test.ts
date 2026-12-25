@@ -107,8 +107,16 @@ test("native GUI preflight protects changed companions, orphan collisions and un
   const { root } = await viewWorkspace();
   try {
     await fs.writeFile(path.join(root, "sources/arbitrary/schema.yaml.view"), new Uint8Array([0xff]));
-    await assert.rejects(loadWorkspace(path.join(root, "masterdata.toml"), true));
+    await assert.rejects(
+      loadWorkspace(path.join(root, "masterdata.toml"), true),
+      /sources\/arbitrary\/schema\.yaml\.view: UTF-8/,
+    );
     assert.equal((await loadWorkspace(path.join(root, "masterdata.toml"))).project.saved.length, 1);
+    await fs.writeFile(path.join(root, "sources/legacy.yaml"), new Uint8Array([0x93, 0xfa]));
+    await assert.rejects(
+      loadWorkspace(path.join(root, "masterdata.toml")),
+      /sources\/legacy\.yaml: UTF-8/,
+    );
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 

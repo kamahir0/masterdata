@@ -498,6 +498,15 @@ test(
     const buildData = JSON.parse(buildRes.stdout);
     assert.equal(buildData.ok, true);
     assert.ok(buildData.result.records > 0);
+    // The builder targets net8.0. Without roll-forward it cannot start on a
+    // machine that has only a newer .NET runtime (e.g. the .NET 10 SDK alone).
+    const runtimeConfig = JSON.parse(
+      await fs.readFile(
+        path.join(buildData.result.directory, "bin/Builder.runtimeconfig.json"),
+        "utf8",
+      ),
+    );
+    assert.equal(runtimeConfig.runtimeOptions.rollForward, "Major");
 
     // Modify a source after build -> publish without --build must reject stale build
     await runCli(["record", "set", "item", "--pk", "1001", "price=250"], {
@@ -1279,4 +1288,60 @@ test("Rust Build diagnoses an empty project and emits a null-safe string ValueOb
   assert.equal(collision.exitCode, 1);
   assert.match(collision.stdout, /item\.yaml/);
   assert.match(collision.stdout, /other\.yaml/);
+});
+
+test("BOM付きYAMLと設定の並び順を保ち、UTF-8でないファイルは対象を示して読込を中止する", async (t) => {
+  const root = await tempDir(t);
+  const cli = (...argv: string[]) => runCli(argv, { cwd: root });
+  await fs.mkdir(path.join(root, "sources"));
+  const config =
+    'name = "Encoding"\n\n[publish]\ncsharp = ""\nbinary = ""\n\n[profiles.production]\ninclude = []\nexclude = [ "debug" ]\n\n[profiles.development]\ninclude = []\nexclude = []\n';
+  await fs.writeFile(path.join(root, projectFileName), config);
+  const item = path.join(root, "sources/item.yaml");
+  // Editors on Windows often save UTF-8 with a byte order mark.
+  await fs.writeFile(
+    item,
+    "\ufeffkind: schema\r\ntable: item\r\nfields:\r\n  - {key: 0, name: id, type: int}\r\nprimaryKey: {fields: [id]}\r\nrecords:\r\n  - {id: 1}\r\n",
+  );
+  const validated = await cli("validate", "--json");
+  assert.equal(validated.exitCode, 0, validated.stderr || validated.stdout);
+  const inspected = JSON.parse((await cli("inspect", "--json")).stdout);
+  assert.deepEqual(
+    inspected.tables.map((table: { name: string }) => table.name),
+    ["item"],
+  );
+  assert.deepEqual(Object.keys(inspected.config.profiles), [
+    "production",
+    "development",
+  ]);
+
+  const added = await cli("record", "add", "item", "id=2");
+  assert.equal(added.exitCode, 0, added.stderr || added.stdout);
+  const written = await fs.readFile(item, "utf8");
+  // Same as a GUI save: the edited file keeps CRLF and drops the mark.
+  assert.equal(written.startsWith("\ufeff"), false);
+  assert.match(written, /^kind: schema\r\n/);
+  assert.equal(parseSource("item.yaml", written).data.records.length, 2);
+
+  const renamed = await cli("config", "set", "--name", "Renamed");
+  assert.equal(renamed.exitCode, 0, renamed.stderr || renamed.stdout);
+  const saved = await fs.readFile(path.join(root, projectFileName), "utf8");
+  for (const [before, after] of [
+    ["[publish]", "[profiles.production]"],
+    ["[profiles.production]", "[profiles.development]"],
+    ["csharp =", "binary ="],
+  ])
+    assert.ok(saved.indexOf(before) < saved.indexOf(after), saved);
+
+  // "日本語" in Shift_JIS. The bytes must survive and the message must say which file.
+  const legacy = Buffer.from([0x23, 0x20, 0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea, 0x0a]);
+  await fs.mkdir(path.join(root, "sources/old"));
+  await fs.writeFile(path.join(root, "sources/old/legacy.yaml"), legacy);
+  for (const argv of [["inspect"], ["validate"], ["record", "add", "item", "id=3"]]) {
+    const refused = await cli(...argv);
+    assert.equal(refused.exitCode, 1, argv.join(" "));
+    assert.match(refused.stderr, /sources\/old\/legacy\.yaml: UTF-8/);
+  }
+  assert.deepEqual(await fs.readFile(path.join(root, "sources/old/legacy.yaml")), legacy);
+  assert.equal(await fs.readFile(item, "utf8"), written);
 });

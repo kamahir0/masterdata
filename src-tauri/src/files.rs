@@ -79,11 +79,21 @@ pub(crate) fn atomic_write(file: &Path, bytes: &[u8]) -> Result<(), String> {
         })
 }
 
+// One unreadable text file stops the whole project from loading. State the
+// reason in the user's language; the loader adds which file it was.
+fn read_error(error: std::io::Error) -> String {
+    if error.kind() == std::io::ErrorKind::InvalidData {
+        "UTF-8として読み込めません。UTF-8で保存し直してください。".to_string()
+    } else {
+        error.to_string()
+    }
+}
+
 pub fn optional_read(file: &Path) -> Result<Option<String>, String> {
     match fs::read_to_string(file) {
         Ok(s) => Ok(Some(s)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(read_error(e)),
     }
 }
 
@@ -107,7 +117,7 @@ pub fn load_workspace(input: &Path) -> Result<(Workspace, LoadedProject), String
         let parent = input.parent().ok_or("プロジェクトフォルダが見つかりません。")?;
         let root = fs::canonicalize(parent).map_err(|e| e.to_string())?;
         let config_path = safe_path(&root, PROJECT_FILE_NAME)?;
-        let config_text = fs::read_to_string(&config_path).map_err(|e| e.to_string())?;
+        let config_text = fs::read_to_string(&config_path).map_err(read_error)?;
         let config = read_config(&config_text)?;
         Ok((root, config_text, config))
     };
@@ -154,7 +164,8 @@ pub fn load_workspace(input: &Path) -> Result<(Workspace, LoadedProject), String
             } else if ft.is_file() {
                 let lower = entry_name.to_ascii_lowercase();
                 if lower.ends_with(".yaml") || lower.ends_with(".yml") {
-                    let text = fs::read_to_string(entry.path()).map_err(|e| e.to_string())?;
+                    let text = fs::read_to_string(entry.path())
+                        .map_err(|e| format!("sources/{rel_name}: {}", read_error(e)))?;
                     let source = parse_source(&rel_name, &text, None);
                     saved.push(SavedFile {
                         id: source.id.clone(),
@@ -207,7 +218,8 @@ pub fn load_workspace_gui(input: &Path) -> Result<(Workspace, LoadedProject), St
             continue;
         }
         let path = format!("{}.view", source.path);
-        if let Some(text) = optional_read(&safe_path(&workspace.root, &format!("sources/{path}"))?)? {
+        let file = safe_path(&workspace.root, &format!("sources/{path}"))?;
+        if let Some(text) = optional_read(&file).map_err(|e| format!("sources/{path}: {e}"))? {
             project.saved.push(SavedFile { id: format!("display:{}", source.id), path, text });
         }
     }
@@ -872,7 +884,9 @@ mod display_tests {
     fn unreadable_view_aborts_gui_load_but_cli_never_reads_it() {
         let (dir, _, _) = fixture();
         fs::write(dir.path().join("sources/arbitrary/schema.yaml.view"), [0xff, 0xfe]).unwrap();
-        assert!(load_workspace_gui(&dir.path().join(PROJECT_FILE_NAME)).is_err());
+        let error = load_workspace_gui(&dir.path().join(PROJECT_FILE_NAME)).unwrap_err();
+        assert!(error.contains("sources/arbitrary/schema.yaml.view"), "{error}");
+        assert!(error.contains("UTF-8"), "{error}");
         assert!(load_workspace(&dir.path().join(PROJECT_FILE_NAME)).is_ok());
     }
 
@@ -973,5 +987,36 @@ mod case_tests {
             fs::read_to_string(sources.join("item.yaml")).unwrap(),
             "updated"
         );
+    }
+}
+
+#[cfg(test)]
+mod encoding_tests {
+    use super::*;
+
+    #[test]
+    fn non_utf8_source_or_config_stops_loading_and_names_the_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join(PROJECT_FILE_NAME);
+        fs::create_dir_all(dir.path().join("sources/items")).unwrap();
+        fs::write(&project, "name = 'Test'\n").unwrap();
+        fs::write(dir.path().join("sources/ok.yaml"), "kind: type\nname: Ok\ncustom: {fields: []}\n").unwrap();
+        // "日本語" in Shift_JIS inside an otherwise valid definition.
+        let legacy = b"kind: type\nname: Legacy\n# \x93\xfa\x96\x7b\x8c\xea\ncustom: {fields: []}\n";
+        let source = dir.path().join("sources/items/legacy.yaml");
+        fs::write(&source, legacy).unwrap();
+        for load in [load_workspace, load_workspace_gui] {
+            let error = load(&project).unwrap_err();
+            assert!(error.contains("sources/items/legacy.yaml"), "{error}");
+            assert!(error.contains("UTF-8"), "{error}");
+        }
+        assert_eq!(fs::read(&source).unwrap(), legacy);
+        assert!(!dir.path().join(".masterdata").exists());
+
+        fs::remove_file(&source).unwrap();
+        assert_eq!(load_workspace(&project).unwrap().1.snapshot.sources.len(), 1);
+        fs::write(&project, [0xff, 0xfe]).unwrap();
+        let error = load_workspace(&project).unwrap_err();
+        assert!(error.contains(PROJECT_FILE_NAME) && error.contains("UTF-8"), "{error}");
     }
 }

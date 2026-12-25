@@ -5,7 +5,7 @@ Status: Implemented
 Approval mode: Agent-autonomous
 Basis: 2026-10-20〜2026-10-21 HumanのCLI設計決定とRust採用指示。別passでAIエージェントファーストの操作体系、順序・YAML AST・64bit整数・`$tags` 保持、一部破損・診断エラー時の通過と品質ゲートの境界、複数ファイル追加先と古いBuildのPublish防止、RustネイティブCLIとGUIの責務境界をchallenge reviewし、Blockingなし。Human gate: None within delegated scope。
 
-Change provenance: [レビュー改修](../spec-changes/0035-product-review-remediation.md)、[Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)。
+Change provenance: [文字コード・設定の並び順・新しい.NETでのBuild](../spec-changes/0036-encoding-order-and-newer-dotnet.md)、[レビュー改修](../spec-changes/0035-product-review-remediation.md)、[Rust CLIとネイティブバックエンドコアの採用](../spec-changes/0013-rust-cli-and-backend-core.md)。
 
 ## 根拠と範囲
 
@@ -46,6 +46,8 @@ GUI固有の画面状態・タブ・アニメーション、SQLクエリエン�
    - `inspect` および編集コマンド（`config`, `table`, `type`, `record`, `rename`, `fix`, `tx`）は、意味エラーが存在していてもブロックせず処理を通し（終了コード `0`）、出力に現在の未解決診断件数を含める。
    - 編集コマンドおよび `tx` に `--strict` が指定された場合は、操作適用後の状態に1件でも構文・意味エラーがあればディスクへの保存を行わず非0終了でロールバックする。
    - `validate`、`build`、`publish` は品質ゲートとして、対象範囲に1件でも構文・意味エラーがあれば非0終了で失敗させる。
+4. **UTF-8として読めないファイル**:
+   - `masterdata.toml` または `sources/` のYAMLがUTF-8として読めない場合は、`init` 以外の全コマンドで対象のパスと理由を示して非0終了とし、ファイルを一切変更しない。先頭のUTF-8 BOMは内容に含めず読む。
 
 ## CLI-003 — 構造把握と検証（inspect / validate）
 

@@ -217,7 +217,7 @@ npm run verify
 npm run pack:release
 ```
 
-`npm ci` は、このリポジトリの git フックを `.githooks` に向けます（macOS / Linux で、このフォルダが git リポジトリの一番上のときだけ）。以後、コミットのたびに `npm run verify` と同じ検査が動きます。Windows では入りません。
+`npm ci` は、このリポジトリの git フックを `.githooks` に向けます（macOS / Linux で、このフォルダが git リポジトリの一番上のときだけ）。以後、コミットのたびに `npm run verify` と同じ検査が動きます。Windows では入りません。`git worktree` で作った作業フォルダにも効くので、その中でも `npm ci` を行ってください。
 
 ### 設計・仕様ドキュメント
 

@@ -12,7 +12,12 @@
     }
   ],
   "verify": [
-    ["npm run --silent test:workflow", "npm run --silent build"],
+    [
+      "npm run --silent test:workflow",
+      "npm run --silent build",
+      "python3 tools/check_workspace.py",
+      "git diff --check HEAD"
+    ],
     "npm run --silent test:native",
     "npm test --silent"
   ]

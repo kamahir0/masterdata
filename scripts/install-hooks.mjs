@@ -9,8 +9,13 @@
 import { execFileSync } from "node:child_process";
 import { realpathSync } from "node:fs";
 
+// GIT_DIR and friends would make git answer for some other repository.
+const env = Object.fromEntries(
+  Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")),
+);
 const git = (...args) =>
   execFileSync("git", args, {
+    env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "ignore"],
   }).trim();

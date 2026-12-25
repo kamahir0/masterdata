@@ -10,17 +10,23 @@
   "scripts": {
     "dev": "vite --host 127.0.0.1",
     "cli": "tsx cli/main.ts",
-    "check": "tsc --noEmit",
+    "check": "node tools/workflow/check.mjs",
     "test": "tsx --test tests/*.test.ts tests/*.test.mjs",
-    "build:web": "npm run check && vite build",
-    "build": "npm run check && vite build && npm run prepare:host",
+    "build:web": "npm run typecheck && vite build",
+    "build": "npm run typecheck && vite build && npm run prepare:host",
     "start": "tauri dev --config src-tauri/tauri.dev.conf.json",
     "test:ui": "playwright test",
     "pack": "tauri build --config src-tauri/tauri.dev.conf.json",
     "pack:release": "tauri build",
     "prepare:host": "node scripts/prepare-host.mjs",
     "tauri": "tauri",
-    "test:native": "node scripts/test-native.mjs"
+    "test:native": "node scripts/test-native.mjs",
+    "prepare": "node scripts/install-hooks.mjs",
+    "break": "node tools/workflow/break.mjs",
+    "test:workflow": "node --test tools/workflow/*.test.mjs",
+    "verify": "node tools/workflow/verify.mjs",
+    "openspec": "OPENSPEC_TELEMETRY=0 openspec",
+    "typecheck": "tsc --noEmit"
   },
   "dependencies": {
     "@ant-design/icons": "^6.3.4",
@@ -36,6 +42,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
+    "@fission-ai/openspec": "2.4.2",
     "@playwright/test": "1.64.1",
     "@tauri-apps/cli": "^2.12.3",
     "@types/node": "^25.0.0",

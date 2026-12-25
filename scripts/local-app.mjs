@@ -329,7 +329,7 @@ export async function main(args) {
     console.log(
       "[検証] TypeScript / 保存 / .NET compile・reload / native bridge",
     );
-    npm(["run", "check"]);
+    npm(["run", "typecheck"]);
     npm(["test"]);
     npm(["run", "build"]);
     npm(["run", "test:native"]);

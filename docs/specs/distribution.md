@@ -96,7 +96,7 @@ Basis: 2026-10-22 Human requestによる「MasterDataリポジトリを一般公
      - `ubuntu-latest` (x64)
    - **ビルド処理**:
      - Node.js 24、Rust toolchain、.NET 8 SDKのセットアップおよび依存キャッシュ（npmキャッシュ、Swatinem/rust-cacheによるCargo依存クレートキャッシュ）。
-     - `npm ci`、`npm run check`（早期型検査）。
+     - `npm ci`、`npm run typecheck`（早期型検査）。
      - Tauriビルド（`beforeBuildCommand` にてWebバンドル・CLI hostを自動生成）:
        - macOS: `npm run pack:release -- --bundles app,dmg -- --locked`
        - Windows: `npm run pack:release -- --bundles nsis -- --locked`

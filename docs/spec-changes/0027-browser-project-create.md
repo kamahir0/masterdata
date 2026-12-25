@@ -29,7 +29,7 @@ Basis: 2026-10-27 Human request「ブラウザ版MasterData（Web版）に『プ
 3. 既存fileのあるfolderでも、それらを変更せず`masterdata.toml`と`sources/`だけを追加する。読込検証に失敗した場合は今回の`masterdata.toml`だけを撤去する。
 4. 作成後にIndexedDBの直近プロジェクトが更新され、再起動で自動復元またはワンクリック再開できる。
 5. 非対応Browserでは「新しく作る」が無効で理由が分かる。Desktop版のWelcomeと新規作成は変わらない。
-6. focused unit tests（File System Access mock）とChromiumのUI回帰（実のOPFS directory）が通り、Desktop回帰が維持される。実Chromeの実フォルダでの手動検証と、Edgeの未検証は[Development State](../execution-state.md)で区別する。
+6. focused unit tests（File System Access mock）とChromiumのUI回帰（実のOPFS directory）が通り、Desktop回帰が維持される。実Chromeの実フォルダでの手動検証と、Edgeの未検証はDevelopment State（進め方の入れ替えで外した文書。Git の履歴にある）で区別する。
 
 ## Canonical owner
 

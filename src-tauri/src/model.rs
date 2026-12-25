@@ -319,7 +319,14 @@ pub fn format_float(f: f64) -> String {
     } else if f == 0.0 {
         "0".to_string()
     } else {
-        f.to_string()
+        let plain = f.to_string();
+        // A whole number beyond 128 bits is read back as text when written as
+        // digits (3.4028235e38 becomes 39 digits). Keep it a number.
+        if !plain.contains('.') && plain.parse::<i128>().is_err() {
+            format!("{f:e}")
+        } else {
+            plain
+        }
     }
 }
 

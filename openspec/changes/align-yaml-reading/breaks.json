@@ -1,10 +1,10 @@
 [
   {
     "file": "src/core/yaml.ts",
-    "from": "node.value = resolvePlain(node.source);",
+    "from": "node.value = resolvePlain(trimPlain(node.source));",
     "to": "node.value = node.value;",
     "test": "YAML の読み取りが共通の例と同じ値になる",
-    "confirmed": "895a079fa2ae"
+    "confirmed": "ef86a71e53e3"
   },
   {
     "file": "src/core/yaml.ts",

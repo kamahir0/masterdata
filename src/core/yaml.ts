@@ -31,9 +31,20 @@ export function resolvePlain(text: string): null | boolean | bigint | number | s
   return text;
 }
 
+// 引用符のない値やキーの前後の空白。Rust 側は、LF と組になっていない CR も空白として落とす。
+// ライブラリは CR を値の一部として残すので、CR が2つ続く改行のファイルで値が食い違う。
+const trimPlain = (text: string) => text.replace(/^[ \t\r\n]+|[ \t\r\n]+$/g, "");
+
 // キーは、書かれたとおりの文字列として読む。ライブラリの値（1.0 なら 1、True なら true）は使わない。
 const keyName = (key: Scalar) =>
-  key.type === Scalar.PLAIN ? (key.source ?? "") : String(key.value);
+  key.type === Scalar.PLAIN ? trimPlain(key.source ?? "") : String(key.value);
+
+// ライブラリがこのスカラーを書き直しても、元と同じ文字列になるか。
+const scratch = new Document();
+function writtenAsIs(node: Scalar) {
+  scratch.contents = node as any;
+  return scratch.toString({ lineWidth: 0 }).trimEnd() === trimPlain(node.source ?? "");
+}
 
 // doc.toJS() の代わり。キーの名前だけが違う。
 function toData(node: unknown): any {
@@ -58,7 +69,9 @@ function toData(node: unknown): any {
 // 引用符のないスカラーを元の文字列から読み直し、Rust 側が読めない書き方は構文エラーにする。
 // 経緯: align-yaml-reading / テスト: YAML の読み取りが共通の例と同じ値になる
 function readDocument(input: string) {
-  const doc = parseDocument(input, {
+  // ライブラリは、BOM の後に配列が続く文書を読めない。BOM は内容に含めない。
+  // CR がいくつ続いていても、LF の前なら1つの改行として読む（Rust 側と同じ）。
+  const doc = parseDocument(input.replace(/^\ufeff+/, "").replace(/\r+\n/g, "\n"), {
     intAsBigInt: true,
     keepSourceTokens: true,
     uniqueKeys: false,
@@ -95,11 +108,17 @@ function readDocument(input: string) {
           continue;
         }
         const name = keyName(key);
+        // かっこの中の {a:1} を、ライブラリは「a:1」というキーと読み、Rust 側は a と 1 に分ける。
+        // 値のないキーは Rust 側も読まないので、どちらの値にも読まずに止める。
+        if (map.flow && pair.value === null)
+          problems.push(
+            `かっこの中のキー「${name}」に値がありません。コロンの後には空白を入れてください。`,
+          );
         // ライブラリは、キーを自分の読んだ値から書き直す（007 は 7、0x1F は 0x1f になる）。
         // 名前が変わってしまうキーだけ文字列にして、保存で引用符つきの同じ名前になるようにする。
-        // 全部を文字列にすると、1 のようなキーにまで引用符が付く。
+        // 全部を文字列にすると、1 や True のようなキーにまで引用符が付く。
         // 経緯: align-yaml-reading / テスト: 共通の例を書き直しても同じ値に読める
-        if (key.type === Scalar.PLAIN && String(key.value) !== name)
+        if (key.type === Scalar.PLAIN && String(key.value) !== name && !writtenAsIs(key))
           key.value = name;
         if (name === "" && key.type === Scalar.PLAIN)
           problems.push("キー名が空です。");
@@ -113,7 +132,7 @@ function readDocument(input: string) {
     Scalar(position, node) {
       unsupported(node);
       if (position !== "key" && node.type === Scalar.PLAIN && typeof node.source === "string")
-        node.value = resolvePlain(node.source);
+        node.value = resolvePlain(trimPlain(node.source));
     },
   });
   return { doc, problems };

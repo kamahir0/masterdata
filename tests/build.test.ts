@@ -54,6 +54,15 @@ records:
         ),
       );
       assert.equal(result.records, 14);
+      assert.equal(
+        JSON.parse(
+          await fs.readFile(
+            path.join(result.directory, "bin/Builder.runtimeconfig.json"),
+            "utf8",
+          ),
+        ).runtimeOptions.rollForward,
+        "Major",
+      );
       assert.match(
         await fs.readFile(
           path.join(result.directory, "Generated/MasterMemory.Options.g.cs"),

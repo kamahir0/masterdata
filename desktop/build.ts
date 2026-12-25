@@ -349,7 +349,7 @@ export async function buildWorkspace(
   await fs.writeFile(path.join(directory, "input.json"), generated.input);
   await fs.writeFile(
     path.join(directory, "Builder.csproj"),
-    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RootNamespace>${ns.root}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>`,
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>${ns.root}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>`,
   );
   let log = await run(directory, [
     "build",

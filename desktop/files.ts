@@ -41,6 +41,13 @@ export async function safePath(root: string, relative: string) {
   }
   return destination;
 }
+// Same wording as the native loader: one unreadable text file stops the whole
+// project from loading, so the message names the file and the reason.
+const unreadable = (label: string) => (error: unknown): never => {
+  throw new Error(
+    `${label}: ${error instanceof TypeError ? "UTF-8として読み込めません。UTF-8で保存し直してください。" : error instanceof Error ? error.message : String(error)}`,
+  );
+};
 export async function optionalRead(file: string) {
   try {
     return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await fs.readFile(file));
@@ -107,11 +114,14 @@ export async function loadWorkspace(
           folders.push(name);
           await walk(name);
         } else if (/\.ya?ml$/i.test(entry.name)) {
-          const text = await readSource(path.join(directory, entry.name));
+          const text = await readSource(path.join(directory, entry.name)).catch(
+            unreadable(`sources/${name}`),
+          );
           const source = parseSource(name, text);
           if (display && source.data?.kind === "schema") {
             const path = `${name}.view`;
-            const text = await optionalRead(await safePath(root, `sources/${path}`));
+            const file = await safePath(root, `sources/${path}`);
+            const text = await optionalRead(file).catch(unreadable(`sources/${path}`));
             if (text !== null) {
               source.display = parseSource(path, text, `display:${source.id}`);
               saved.push({ id: `display:${source.id}`, path, text });

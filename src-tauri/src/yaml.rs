@@ -728,6 +728,9 @@ fn block_scalar(
 }
 
 fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
+    // A UTF-8 byte order mark is not part of the first key. The editor's
+    // YAML library reads such files too and writes edited ones without it.
+    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
     let normalized = input.replace("\r\n", "\n");
     // Fast check if entire document is a flow collection/scalar (e.g. JSON or multiline flow)
     let trimmed = normalized.trim_matches(separation);
@@ -1694,6 +1697,33 @@ mod tests {
             let text = format_scalar(&Data::Str(value.into()), QuoteStyle::Plain, None);
             assert_eq!(parse_structured_data(&text).unwrap().as_str(), Some(value));
         }
+    }
+
+    #[test]
+    fn byte_order_mark_is_not_part_of_the_first_key() {
+        for text in [
+            "\u{feff}# note\nkind: schema\ntable: item\n",
+            "\u{feff}kind: schema\r\ntable: item\r\n",
+            "\u{feff}{\"kind\": \"schema\", \"table\": \"item\"}",
+        ] {
+            let mut source = parse_source("bom.yaml", text, None);
+            assert_eq!(source.syntax_error, None, "{text:?}");
+            assert_eq!(source.data.get("kind").and_then(Data::as_str), Some("schema"));
+            // The original bytes stay the save baseline; an edited file is
+            // written without the mark, as the editor's YAML library does.
+            assert_eq!(source.format_text.as_deref(), Some(text));
+            source
+                .data
+                .as_map_mut()
+                .unwrap()
+                .insert("table".into(), Data::Str("renamed".into()));
+            let written = serialize(&source, None);
+            assert!(!written.starts_with('\u{feff}'), "{written:?}");
+            assert_eq!(written.contains("\r\n"), text.contains("\r\n"));
+            assert_eq!(parse_structured_data(&written).unwrap(), source.data);
+        }
+        let broken = parse_source("bom.yaml", "\u{feff}a: [", None);
+        assert_eq!(broken.raw.as_deref(), Some("\u{feff}a: ["));
     }
 
     #[test]

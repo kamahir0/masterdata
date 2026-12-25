@@ -10,8 +10,6 @@
 | [CLI Authoring and Automation](cli.md) | Implemented | AI・自動化向けCLI、構造把握・検証、AST保持編集・横断rename・一括tx、Build / Publish |
 | [Distribution, Release and Public Documentation](distribution.md) | Approved | 公開README、実機スクリーンショット、配布・リリースCI/CD、リポジトリメタデータ |
 
-[Product Direction](../product/direction.md)は設計の出発点です。具体的な編集モデルと作業シナリオは、選択されたObjectiveで[Specification Workflow](../contributing/specification-workflow.md)に沿って整理します。
+ここにあるのは、進め方を[お願い駆動開発](../workflow.md)に入れ替える前（2026-12-25 まで）の仕様です。今の動作の記録として読みます。
 
-新規仕様はこのdirectoryにDraftから作成します。承認後のsemantic changeは`docs/spec-changes/`の提案を経由します。旧リポジトリの仕様一覧やRequirement IDを、新仕様の一覧として取り込みません。
-
-仕様が採用された時点で、この索引へcanonical ownerとstatusを追加します。
+新しい仕様と変更記録は `openspec/` に書き、動作を変える範囲から順に移します。この中の進め方についての記述（Approval mode、Human gate、`docs/spec-changes/` を経由する決まりなど）は、[進め方](../workflow.md)が置き換えました。[Product Direction](../product/direction.md)は設計の出発点として残しています。

@@ -183,7 +183,7 @@ my-project-data/
 
 ### 必要環境
 
-- **Node.js**: 22.12以降（v24推奨）
+- **Node.js**: 22.20以降（v24推奨）
 - **npm**
 - **Rust**: 1.80以降（Tauri v2前提環境）
 - **.NET SDK**: 8.0以降（Build / Publish機能のテストに必要）
@@ -210,9 +210,14 @@ npm run build && npm run test:native
 # Playwrightによる実UI回帰テスト
 npm run test:ui
 
+# コミット前の検査（要件・仕様・変更記録の対応、ビルド、単体テスト。macOS / Linux）
+npm run verify
+
 # 本番用デスクトップアプリのパッケージング
 npm run pack:release
 ```
+
+`npm ci` は、このリポジトリの git フックを `.githooks` に向けます（macOS / Linux で、このフォルダが git リポジトリの一番上のときだけ）。以後、コミットのたびに `npm run verify` と同じ検査が動きます。Windows では入りません。`git worktree` で作った作業フォルダにも効くので、その中でも `npm ci` を行ってください。
 
 ### 設計・仕様ドキュメント
 
@@ -220,14 +225,14 @@ npm run pack:release
 
 | ドキュメント | 内容 |
 | --- | --- |
-| [AGENTS.md](AGENTS.md) | 開発者およびAIエージェントの開発規律とエントリーポイント |
+| [REQUIREMENTS.md](REQUIREMENTS.md) | 要件。この製品がずっと守ること |
+| [進め方](docs/workflow.md) | 変更の流れ、テストの基準、変更記録の残し方（お願い駆動開発） |
 | [Product Direction](docs/product/direction.md) | 製品の方向性、設計思想、解決する課題 |
 | [Desktop Authoring](docs/specs/desktop.md) | デスクトップ版の編集モデル、保存、Build / Publish、標準UI |
 | [Browser Authoring](docs/specs/browser.md) | ブラウザ版のファイルシステム連携、トランザクション安全保存、復旧規律 |
 | [CLI Authoring and Automation](docs/specs/cli.md) | CLIのAIファースト操作体系、AST保持編集、横断リネーム仕様 |
 | [Distribution & Release](docs/specs/distribution.md) | 公開ドキュメント、スクリーンショット、配布・リリース仕様 |
 | [Architecture Decision Records](docs/adr/) | 主要な技術選定とアーキテクチャ判断の理由 |
-| [Execution Workflow](docs/execution-workflow.md) | 開発ワークフロー、自律実行、Human gate基準 |
 
 ---
 

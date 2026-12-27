@@ -104,4 +104,4 @@ Objective / request basis: 2026-10-22のBrowser実装・検証・通常Git deliv
 
 ## APIの前提
 
-[File System Access仕様](https://wicg.github.io/file-system-access/)、[File System Standard](https://fs.spec.whatwg.org/)、[ChromeのFile System Access解説](https://developer.chrome.com/docs/capabilities/web-apis/file-system-access)を参照。実機結果と対象Candidateは[Development State](../execution-state.md)に記録する。
+[File System Access仕様](https://wicg.github.io/file-system-access/)、[File System Standard](https://fs.spec.whatwg.org/)、[ChromeのFile System Access解説](https://developer.chrome.com/docs/capabilities/web-apis/file-system-access)を参照。実機結果と対象CandidateはDevelopment State（進め方の入れ替えで外した文書。Git の履歴にある）に記録する。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""現在の文書リンクと再開pointerを検証する。製品の適合性は検証しない。"""
+"""Markdown のリポジトリ内リンクと見出しを検証する。製品の適合性は検証しない。"""
 
 from pathlib import Path
 import re
@@ -9,10 +9,6 @@ from urllib.parse import unquote, urlsplit
 
 
 ROOT = Path(__file__).resolve().parent.parent
-STAGES = {
-    "designing", "decision-required", "implementation-ready",
-    "verification-ready", "correction-ready", "objective-complete",
-}
 
 
 def git(*args: str) -> subprocess.CompletedProcess:
@@ -40,21 +36,6 @@ def headings(path: Path) -> set[str]:
 
 def check() -> list[str]:
     errors: list[str] = []
-    required = [
-        "AGENTS.md", "README.md", "LICENSE", "docs/product/direction.md",
-        "docs/current-objective.md", "docs/execution-state.md",
-        "docs/execution-workflow.md", "docs/contributing/specification-workflow.md",
-        "docs/contributing/documentation-policy.md", "docs/specs/README.md",
-        ".github/workflows/workspace.yml",
-    ]
-    required += [
-        f".agents/skills/{name}/SKILL.md"
-        for name in ("refine-spec", "review-spec", "implement-spec", "review-code")
-    ]
-    for name in required:
-        if not (ROOT / name).is_file():
-            errors.append(f"missing: {name}")
-
     listing = git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
     if listing.returncode:
         errors.append("Git working treeを確認できません")
@@ -78,41 +59,6 @@ def check() -> list[str]:
                 if unquote(url.fragment) not in headings(destination):
                     errors.append(f"{name}: missing heading: {target}")
 
-    state_path = ROOT / "docs/execution-state.md"
-    if not state_path.is_file():
-        return errors
-    state = state_path.read_text(encoding="utf-8")
-    values = {}
-    for key in ("Stage", "Candidate", "Work base"):
-        matches = re.findall(rf"^{key}: (.+)$", state, re.MULTILINE)
-        if len(matches) != 1:
-            errors.append(f"state: {key}は一つ必要です")
-        else:
-            values[key] = matches[0]
-    stage = values.get("Stage")
-    if stage not in STAGES:
-        errors.append("state: unknown Stage")
-    if stage in {"verification-ready", "correction-ready", "objective-complete"}:
-        if values.get("Candidate") == "none":
-            errors.append(f"state: {stage}にはCandidate SHAが必要です")
-    for key in ("Candidate", "Work base"):
-        value = values.get(key)
-        if value is None or value == "none":
-            continue
-        if not re.fullmatch(r"[0-9a-f]{40}", value):
-            errors.append(f"state: invalid {key} SHA")
-        elif git("cat-file", "-e", f"{value}^{{commit}}").returncode:
-            errors.append(f"state: {key} commitがありません")
-        elif git("merge-base", "--is-ancestor", value, "HEAD").returncode:
-            errors.append(f"state: {key}はHEADのancestorではありません")
-    for heading in ("Active work", "Blocking findings"):
-        if f"## {heading}\n" not in state:
-            errors.append(f"state: missing {heading}")
-    if stage == "decision-required" and "## Human decision needed\n" not in state:
-        errors.append("state: Human decision neededが必要です")
-    if stage == "objective-complete":
-        if not re.search(r"## Active work\s+None\.\s*(?:##|\Z)", state):
-            errors.append("state: 完了時のActive workはNone.にしてください")
     return errors
 
 
@@ -122,4 +68,4 @@ if __name__ == "__main__":
         print(f"ERROR: {finding}", file=sys.stderr)
     if findings:
         raise SystemExit(1)
-    print("Workspace integrity: OK (links / state / required entry points)")
+    print("Workspace integrity: OK (links)")

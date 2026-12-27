@@ -33,4 +33,4 @@ Objective / request basis: 2026-10-22 HumanのUI刷新・実装・検証・通�
 
 確定したProposedを別passでchallenge review。装飾による領域圧迫、wrapの上段tabとeditorの距離、panel開閉時のviewport再計測、角丸でfocus ringをclipする危険、Explorer hidden時の残gap、runtime固有操作の保持を検討した。wrapは同色と緑の目印で選択を保ち、focusは内側、Problemsはflex siblingで領域を確保し、compact gapを採用する。保存・sessionモデルは変更しない。Blocking Issues / Non-blocking Issues / Questions: None。Approved as Proposed: Yes。Autonomous approval eligible: Yes（依頼の表示改善内、観察可能なacceptanceあり、data safety / security boundary変更なし）。Human gate: None。
 
-Approved behaviorは[Desktop UI-003](../specs/desktop.md#ui-003--作業領域と種類の表現)と[Browser WEB-002](../specs/browser.md#web-002--編集sessionと操作体験)へ適用。実装・実画面・回帰検証の対象Candidateと結果は[Development State](../execution-state.md)を参照。
+Approved behaviorは[Desktop UI-003](../specs/desktop.md#ui-003--作業領域と種類の表現)と[Browser WEB-002](../specs/browser.md#web-002--編集sessionと操作体験)へ適用。実装・実画面・回帰検証の対象Candidateと結果はDevelopment State（進め方の入れ替えで外した文書。Git の履歴にある）を参照。

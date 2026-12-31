@@ -17,3 +17,4 @@
 `openspec/specs/` に移した仕様:
 
 - [YAML の読み取り](../../openspec/specs/yaml-reading/spec.md)（2026-12-26）
+- [Build の出力](../../openspec/specs/build-output/spec.md)（2026-12-31）

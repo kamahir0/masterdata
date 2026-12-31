@@ -21,11 +21,11 @@
     "prepare:host": "node scripts/prepare-host.mjs",
     "tauri": "tauri",
     "test:native": "node scripts/test-native.mjs",
-    "prepare": "node scripts/install-hooks.mjs",
+    "prepare": "node tools/workflow/hooks.mjs",
     "break": "node tools/workflow/break.mjs",
     "test:workflow": "node --test tools/workflow/*.test.mjs",
     "verify": "node tools/workflow/verify.mjs",
-    "openspec": "OPENSPEC_TELEMETRY=0 openspec",
+    "openspec": "node tools/workflow/openspec.mjs",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

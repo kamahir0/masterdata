@@ -1,0 +1,44 @@
+[
+  {
+    "file": "src/core/yaml.ts",
+    "from": "node.value = resolvePlain(trimPlain(node.source));",
+    "to": "node.value = node.value;",
+    "test": "YAML の読み取りが共通の例と同じ値になる",
+    "confirmed": "ef86a71e53e3"
+  },
+  {
+    "file": "src/core/yaml.ts",
+    "from": "key.value = name;",
+    "to": "void name;",
+    "test": "共通の例を書き直しても同じ値に読める",
+    "confirmed": "059c4910ec15"
+  },
+  {
+    "file": "src/core/yaml.ts",
+    "from": "const parsed = original === undefined ? undefined : readDocument(original);",
+    "to": "const parsed = original === undefined ? undefined : { doc: parseDocument(original, { intAsBigInt: true, keepSourceTokens: true }), problems: [] as string[] };",
+    "test": "共通の例を書き直しても同じ値に読める",
+    "confirmed": "57229871da25"
+  },
+  {
+    "file": "src-tauri/src/yaml.rs",
+    "from": "        .filter(|digits| digits.chars().all(|c| c.is_ascii_hexdigit()));",
+    "to": "        ;",
+    "test": "yaml_reading_matches_the_shared_examples",
+    "confirmed": "432d984d90a5"
+  },
+  {
+    "file": "src/core/yaml.ts",
+    "from": "if (split && value) {",
+    "to": "if (false) {",
+    "test": "YAML の読み取りが共通の例と同じ値になる",
+    "confirmed": "a2cc821eeb3a"
+  },
+  {
+    "file": "src-tauri/src/yaml.rs",
+    "from": "                    .any(|l| !l.content.is_empty() && l.indent < item_indent);",
+    "to": "                    .any(|_| false);",
+    "test": "not_yet_aligned_yaml_is_read_by_one_side_only",
+    "confirmed": "61b5f713d934"
+  }
+]

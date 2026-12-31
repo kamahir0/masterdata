@@ -376,6 +376,10 @@ fn needs_quoting(s: &str) -> bool {
     if s.parse::<i128>().is_ok() || s.parse::<f64>().is_ok() {
         return true;
     }
+    // At the start of a line, "..." ends the document.
+    if s == "..." || s.starts_with("... ") {
+        return true;
+    }
     if s.chars().all(|c| c.is_ascii_digit() || c == '_') {
         return true;
     }
@@ -404,7 +408,16 @@ fn format_scalar(value: &Data, style: QuoteStyle, raw: Option<&str>) -> String {
         Data::Null | Data::Undefined => "null".to_string(),
         Data::Bool(b) => b.to_string(),
         Data::Int(n) => n.to_string(),
-        Data::Float(f) => format_float(*f),
+        Data::Float(f) => {
+            let plain = format_float(*f);
+            // A whole number beyond 128 bits is read back as text when written
+            // as digits (3.4028235e38 becomes 39 digits). Keep it a number.
+            if f.is_finite() && !plain.contains('.') && plain.parse::<i128>().is_err() {
+                format!("{f:e}")
+            } else {
+                plain
+            }
+        }
         Data::Str(s) if s.chars().any(char::is_control) => serde_json::to_string(s).unwrap(),
         Data::Str(s) => match style {
             QuoteStyle::Double => serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\"")),
@@ -666,7 +679,14 @@ impl LineScanner {
             }
             separated = separation(c);
         }
-        (line.trim_end_matches(separation), None)
+        let trimmed = line.trim_end_matches(separation);
+        // Inside double quotes, "\ " at the end of a line is an escaped space.
+        // Trimming it would leave "\" plus the line break: a line continuation.
+        let escapes = trimmed.len() - trimmed.trim_end_matches('\\').len();
+        if self.quote == Some('"') && escapes % 2 == 1 && trimmed.len() < line.len() {
+            return (&line[..trimmed.len() + 1], None);
+        }
+        (trimmed, None)
     }
 }
 
@@ -730,8 +750,19 @@ fn block_scalar(
 fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
     // A UTF-8 byte order mark is not part of the first key. The editor's
     // YAML library reads such files too and writes edited ones without it.
-    let input = input.strip_prefix('\u{feff}').unwrap_or(input);
-    let normalized = input.replace("\r\n", "\n");
+    // The mark may follow empty lines (files joined together).
+    let after_breaks = input.trim_start_matches(['\n', '\r']);
+    let input = if after_breaks.starts_with('\u{feff}') {
+        after_breaks.trim_start_matches('\u{feff}')
+    } else {
+        input
+    };
+    // Any run of CR before LF is one line break ("\r\r\n" comes from a
+    // CRLF file converted twice). A CR left behind would end up in values.
+    let mut normalized = input.replace("\r\n", "\n");
+    while normalized.contains("\r\n") {
+        normalized = normalized.replace("\r\n", "\n");
+    }
     // Fast check if entire document is a flow collection/scalar (e.g. JSON or multiline flow)
     let trimmed = normalized.trim_matches(separation);
     if trimmed.is_empty() {
@@ -760,18 +791,30 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
     let mut parsed_lines: Vec<LineInfo> = Vec::new();
     let mut pending_comments: Vec<String> = Vec::new();
     let mut seen_content = false;
+    let mut seen_start = false;
 
     let mut idx = 0;
     while idx < raw_lines.len() {
         let raw_line = raw_lines[idx];
-        if raw_line.contains('\t') && raw_line.trim_start_matches(' ').starts_with('\t') {
-            return Err("インデントにタブ文字は使用できません。".to_string());
-        }
         let indent = raw_line.chars().take_while(|c| *c == ' ').count();
         let rest = &raw_line[indent..];
         if rest.trim_matches(separation).is_empty() {
             idx += 1;
             continue;
+        }
+        // A comment may stand after tabs; only content may not.
+        let rest = if rest.trim_start_matches(separation).starts_with('#') {
+            rest.trim_start_matches(separation)
+        } else {
+            rest
+        };
+        if rest.starts_with('\t') {
+            return Err("インデントにタブ文字は使用できません。".to_string());
+        }
+        // The editor's YAML library reads a tab after the dash as a separator.
+        // Read as part of the value, the item would become the text "-<tab>x".
+        if tab_after_dash(rest) {
+            return Err("ハイフンの後のタブはサポートしていません。空白にしてください。".to_string());
         }
         if rest.starts_with('#') {
             if !seen_content {
@@ -782,11 +825,38 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
             idx += 1;
             continue;
         }
-        if !seen_content && (rest == "---" || rest.starts_with("--- ")) {
+        if !seen_content
+            && indent == 0
+            && (rest == "---" || rest.starts_with("--- ") || rest.starts_with("---\t"))
+        {
+            // Content may follow the start marker on its line. Skipping the
+            // line would drop it without a word.
+            let text = rest[3..].trim_matches(separation);
+            if !text.is_empty() && !text.starts_with('#') {
+                return Err("文書の開始の印（---）と同じ行に内容を書く形はサポートしていません。".to_string());
+            }
+            // A second marker starts a second document.
+            if seen_start {
+                return Err("複数の文書はサポートしていません。".to_string());
+            }
+            seen_start = true;
             idx += 1;
             continue;
         }
-        if rest == "..." {
+        // The end marker stands at the start of a line. Indented, "..." is a value.
+        if indent == 0 && (rest == "..." || rest.starts_with("... ") || rest.starts_with("...\t")) {
+            // The editor's YAML library reports text after the end marker as a
+            // second document. Reading only the first part would hide it. Only
+            // comments may follow; the editor itself writes "... # comment".
+            let comment_or_blank = |text: &str| {
+                let text = text.trim_matches(separation);
+                text.is_empty() || text.starts_with('#')
+            };
+            if !comment_or_blank(&rest[3..])
+                || !raw_lines[idx + 1..].iter().all(|line| comment_or_blank(line))
+            {
+                return Err("文書の終了の印（...）の後ろに内容があります。".to_string());
+            }
             break;
         }
         seen_content = true;
@@ -801,6 +871,7 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
         let mut scanner = LineScanner::default();
         let (first, mut comment) = scanner.scan(rest);
         let mut content = first.to_string();
+        let mut gap_in_value = false;
         while scanner.depth > 0 || scanner.quote.is_some() {
             let quoted = scanner.quote.is_some();
             idx += 1;
@@ -811,20 +882,68 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
                     "コレクションの括弧が閉じられていません。"
                 }
             })?;
-            let (part, next_comment) = scanner.scan(line.trim_start_matches(separation));
+            // Across an empty line, the editor's YAML library joins a value
+            // with a line break and this parser with spaces. An empty line
+            // before a comma, a colon or a closing bracket continues nothing.
+            let text = line.trim_start_matches(separation);
+            if !quoted {
+                if text.is_empty() {
+                    gap_in_value |= scanner.plain;
+                } else if !text.starts_with('#') {
+                    let ends_value = text.starts_with([',', ']', '}'])
+                        || text == ":"
+                        || text.starts_with(": ")
+                        || text.starts_with(":\t");
+                    if gap_in_value && !ends_value {
+                        return Err("かっこの中の値を、空行をはさんで続ける書き方はサポートしていません。".to_string());
+                    }
+                    gap_in_value = false;
+                }
+            }
+            let (part, next_comment) = scanner.scan(text);
             content.push(if quoted { '\n' } else { ' ' });
             content.push_str(part);
             comment = next_comment;
         }
-        let item = content.strip_prefix("- ").unwrap_or(&content);
+        // One line can open several nested sequences ("- - value").
+        let mut item = content.as_str();
+        let mut last_dash = 0;
+        while let Some(rest) = item.strip_prefix("- ") {
+            last_dash = content.len() - item.len();
+            item = rest.trim_start_matches(' ');
+            if tab_after_dash(item)
+                || (item.starts_with('\t') && is_seq_line(item.trim_start_matches(separation)))
+            {
+                return Err("ハイフンの後のタブはサポートしていません。空白にしてください。".to_string());
+            }
+        }
         let pair = split_key_value(item)?;
         let header = pair.as_ref().map(|(_, _, v)| v.as_str()).unwrap_or(item);
+        // A continuation line must be indented past the key, or past the
+        // innermost dash when the item is a bare scalar. Otherwise the next
+        // item of a nested sequence would be folded into this value.
         let parent = if pair.is_some() {
             indent + content.len() - item.len()
         } else {
-            indent
+            indent + last_dash
+        };
+        // Before nested sequences were read, a value after "-  key:" (extra
+        // spaces after the dash) could continue anywhere past "dash + 2". A
+        // line there that is neither a key nor an item fits no YAML structure,
+        // so it can only be such a continuation. Keep reading it.
+        let lenient = |line: &str| {
+            let spaces = line.len() - line.trim_start_matches(' ').len();
+            let text = line.trim_matches(separation);
+            pair.is_some()
+                && content.starts_with("-  ")
+                && spaces > indent + 2
+                && spaces <= parent
+                && !(text.contains(": ") || text.contains(":\t") || text.ends_with(':'))
+                && !is_seq_line(text)
         };
         if header.starts_with(['|', '>']) {
+            let first = raw_lines[idx + 1..].iter().find(|l| !l.trim_matches(separation).is_empty());
+            let parent = if first.is_some_and(|l| lenient(l)) { indent + 2 } else { parent };
             let text = block_scalar(&raw_lines, &mut idx, parent, header)?;
             content.truncate(content.len() - header.len());
             content.push_str(&serde_json::to_string(&text).unwrap());
@@ -841,11 +960,14 @@ fn parse_yaml_document(input: &str) -> Result<YamlDocument, String> {
                 let Some(line) = raw_lines.get(end) else {
                     break;
                 };
-                let part = line.trim_start_matches(' ');
+                let spaces = line.len() - line.trim_start_matches(' ').len();
+                // Leading tabs of a continuation line are not part of the value,
+                // and a line of spaces and tabs is an empty line.
+                let part = line.trim_start_matches(separation);
                 if part.is_empty() {
                     continue;
                 }
-                if line.len() - part.len() <= parent || part.starts_with('#') {
+                if (spaces <= parent && !lenient(line)) || part.starts_with('#') {
                     break;
                 }
                 let mut continuation = LineScanner {
@@ -937,6 +1059,15 @@ fn is_seq_line(content: &str) -> bool {
     content == "-" || content.starts_with("- ")
 }
 
+// A dash followed by a tab and then a value. A tab with nothing after it is
+// only space at the end of the line.
+fn tab_after_dash(text: &str) -> bool {
+    text.strip_prefix("-\t").is_some_and(|after| {
+        let after = after.trim_start_matches(separation);
+        !after.is_empty() && !after.starts_with('#')
+    })
+}
+
 fn split_key_value(content: &str) -> Result<Option<(String, QuoteStyle, String)>, String> {
     let chars: Vec<char> = content.chars().collect();
     if chars.is_empty() || chars[0] == '[' || chars[0] == '{' {
@@ -1012,37 +1143,80 @@ fn parse_block_node(
     Ok(node)
 }
 
+// The text of a sequence item and the column where it starts, counted from
+// the dash. Other tools write more than one space after the dash.
+fn after_dash(content: &str) -> (&str, usize) {
+    if content == "-" {
+        return ("", 2);
+    }
+    let rest = &content[2..];
+    let text = rest.trim_start_matches(separation);
+    (text.trim_end_matches(separation), 2 + rest.len() - text.len())
+}
+
 fn parse_block_seq(
     lines: &[LineInfo],
     pos: &mut usize,
     seq_indent: usize,
+    first_item_comments: Vec<String>,
+) -> Result<AstNode, String> {
+    parse_block_seq_from(lines, pos, seq_indent, first_item_comments, None)
+}
+
+// `inline_first` is the text after the dash of a first item that shares its
+// line with the dash of the enclosing sequence ("- - value").
+fn parse_block_seq_from(
+    lines: &[LineInfo],
+    pos: &mut usize,
+    seq_indent: usize,
     mut first_item_comments: Vec<String>,
+    mut inline_first: Option<(&str, Option<String>)>,
 ) -> Result<AstNode, String> {
     let mut items = Vec::new();
-    while *pos < lines.len() {
-        let mut item_comments = std::mem::take(&mut first_item_comments);
-        item_comments.extend(collect_comments(lines, pos, seq_indent));
-        if *pos >= lines.len() {
-            break;
-        }
-        let line = &lines[*pos];
-        if line.indent < seq_indent {
-            break;
-        }
-        if line.indent > seq_indent {
-            return Err(format!("リスト要素のインデントが不正です: {}", line.content));
-        }
-        if !is_seq_line(&line.content) {
-            break;
-        }
-
-        let after_dash = if line.content == "-" {
-            ""
-        } else {
-            line.content[2..].trim_matches(separation)
+    loop {
+        let (content, line_comment, item_comments) = match inline_first.take() {
+            Some((content, comment)) => (content, comment, std::mem::take(&mut first_item_comments)),
+            None => {
+                if *pos >= lines.len() {
+                    break;
+                }
+                let mut item_comments = std::mem::take(&mut first_item_comments);
+                item_comments.extend(collect_comments(lines, pos, seq_indent));
+                if *pos >= lines.len() {
+                    break;
+                }
+                let line = &lines[*pos];
+                if line.indent < seq_indent {
+                    break;
+                }
+                if line.indent > seq_indent {
+                    return Err(format!("リスト要素のインデントが不正です: {}", line.content));
+                }
+                if !is_seq_line(&line.content) {
+                    break;
+                }
+                let line_comment = line.comment.clone();
+                *pos += 1;
+                (line.content.as_str(), line_comment, item_comments)
+            }
         };
-        let line_comment = line.comment.clone();
-        *pos += 1;
+        let (after_dash, offset) = after_dash(content);
+        let item_indent = seq_indent + offset;
+
+        if is_seq_line(after_dash) {
+            // The editor writes a sequence inside a sequence as "- - value".
+            // Read as a scalar, it would silently turn into the text "- value".
+            let mut nested = parse_block_seq_from(
+                lines,
+                pos,
+                item_indent,
+                Vec::new(),
+                Some((after_dash, line_comment)),
+            )?;
+            nested.comment_before = item_comments;
+            items.push(nested);
+            continue;
+        }
 
         if after_dash.is_empty() {
             let child_comments = collect_comments(lines, pos, seq_indent + 1);
@@ -1066,10 +1240,22 @@ fn parse_block_seq(
         }
 
         if let Some((k, k_style, v_rest)) = split_key_value(after_dash)? {
+            // Before nested sequences were read, the keys of an item were
+            // expected two columns after the dash even when the first key stood
+            // further right ("-  a: 1" then "  b: 2"). A line between the dash
+            // and the first key fits no YAML structure, so an item that has
+            // one was written that way. Such files must stay readable.
+            // 経緯: align-yaml-reading / テスト: not_yet_aligned_yaml_is_read_by_one_side_only
+            let old_style = offset > 2
+                && lines[*pos..]
+                    .iter()
+                    .take_while(|l| l.content.is_empty() || l.indent > seq_indent)
+                    .any(|l| !l.content.is_empty() && l.indent < item_indent);
+            let map_indent = if old_style { seq_indent + 2 } else { item_indent };
             let first_entry =
-                parse_map_entry_from_parts(lines, pos, seq_indent + 2, k, k_style, &v_rest, line_comment)?;
+                parse_map_entry_from_parts(lines, pos, map_indent, k, k_style, &v_rest, line_comment)?;
             let map_node =
-                parse_block_map(lines, pos, seq_indent + 2, item_comments, Some(first_entry))?;
+                parse_block_map(lines, pos, map_indent, item_comments, Some(first_entry))?;
             items.push(map_node);
         } else {
             let mut item_node = parse_inline_value(after_dash)?;
@@ -1248,7 +1434,13 @@ fn parse_plain_scalar(trimmed: &str) -> AstNode {
             },
         };
     }
-    if let Some(hex) = trimmed.strip_prefix("0x").or_else(|| trimmed.strip_prefix("0X")) {
+    // from_str_radix also accepts a sign, which would read "0x-1F" as -31.
+    // 経緯: align-yaml-reading / テスト: yaml_reading_matches_the_shared_examples
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .filter(|digits| digits.chars().all(|c| c.is_ascii_hexdigit()));
+    if let Some(hex) = hex {
         if let Ok(n) = i128::from_str_radix(hex, 16) {
             return AstNode {
                 comment_before: Vec::new(),

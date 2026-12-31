@@ -13,3 +13,7 @@
 ここにあるのは、進め方を[お願い駆動開発](../workflow.md)に入れ替える前（2026-12-25 まで）の仕様です。今の動作の記録として読みます。
 
 新しい仕様と変更記録は `openspec/` に書き、動作を変える範囲から順に移します。この中の進め方についての記述（Approval mode、Human gate、`docs/spec-changes/` を経由する決まりなど）は、[進め方](../workflow.md)が置き換えました。[Product Direction](../product/direction.md)は設計の出発点として残しています。
+
+`openspec/specs/` に移した仕様:
+
+- [YAML の読み取り](../../openspec/specs/yaml-reading/spec.md)（2026-12-26）

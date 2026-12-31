@@ -1,0 +1,9 @@
+# 構造体の中の構造体、ID の配列、null 許容の Enum。samples/Adventure の型を使う。
+kind: type
+name: Wrap
+custom:
+  fields:
+    - {key: 0, name: stats, type: CombatStats}
+    - {key: 1, name: codes, type: ItemCode, array: true}
+    - {key: 2, name: rarity, type: Rarity, nullable: true}
+    - {key: 3, name: label, type: string, nullable: true}

@@ -16,6 +16,7 @@ import {
   fieldsOf,
 } from "../core/types";
 import { session } from "../core/session";
+import { maxFieldKey } from "../core/validation";
 import { identity } from "../core/identity";
 import { useEditing } from "./editing";
 import { usePointerSort } from "./sortable";
@@ -175,8 +176,8 @@ export function FieldEditor({
                     if (!/^\d+$/.test(trimmed))
                       throw new Error("シリアライズ番号は0以上の整数を入力してください。");
                     const n = Number(trimmed);
-                    if (!Number.isSafeInteger(n) || n > 2147483647)
-                      throw new Error("シリアライズ番号は0〜2147483647の整数を入力してください。");
+                    if (!Number.isSafeInteger(n) || n > maxFieldKey)
+                      throw new Error(`シリアライズ番号は0〜${maxFieldKey}の整数を入力してください。`);
                     set(i, { ...f, key: n });
                   }}
                 />

@@ -4506,3 +4506,18 @@ test("マージ前QA回帰: 動的書式Select/Switch/Flagsコントラスト・
   await expect(page.locator(".file-tab-slot[inert]")).toHaveCount(0);
   await expect(page.getByRole("tab", { name: "quest", exact: true })).toHaveCount(0);
 });
+
+test("シリアライズ番号の入力は 65535 までを受け付ける", async () => {
+  await selectSource("combat-stats");
+  const key = page.getByLabel("項目1の番号", { exact: true });
+  await expect(key).toHaveValue("0");
+  await key.fill("65536");
+  await key.press("Enter");
+  await expect(
+    page.getByText("シリアライズ番号は0〜65535の整数を入力してください。"),
+  ).toBeVisible();
+  await expect(key).toHaveValue("0");
+  await key.fill("65535");
+  await key.press("Enter");
+  await expect(key).toHaveValue("65535");
+});

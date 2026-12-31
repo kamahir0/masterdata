@@ -1,0 +1,14 @@
+# 文字列の ID を含む複合キー。カルチャの順と文字コードの順で、並びや同じかどうかの判定が変わる値を入れる。
+kind: schema
+table: codeOrder
+fields:
+  - {key: 0, name: code, type: ItemCode}
+  - {key: 1, name: num, type: int}
+primaryKey: {fields: [code, num]}
+records:
+  - {code: "ab", num: 1}
+  - {code: "a\u00ADb", num: 1}
+  - {code: a, num: 1}
+  - {code: B, num: 1}
+  - {code: b, num: 1}
+  - {code: A, num: 1}

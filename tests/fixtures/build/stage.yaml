@@ -1,0 +1,25 @@
+# 重複を許す複合キーと、同じ先頭の項目を持つ別のキー。それぞれへの参照。
+kind: schema
+table: stage
+fields:
+  - {key: 0, name: id, type: int}
+  - {key: 1, name: area, type: int}
+  - {key: 2, name: kind, type: string}
+  - {key: 3, name: linkArea, type: int, nullable: true}
+  - {key: 4, name: linkKind, type: string, nullable: true}
+  - {key: 5, name: sameArea, type: int}
+primaryKey: {fields: [id]}
+secondaryKeys:
+  - {fields: [area, kind], nonUnique: true}
+  - {fields: [area], nonUnique: true}
+references:
+  - name: linked
+    fields: [linkArea, linkKind]
+    target: {table: stage, fields: [area, kind]}
+  - name: neighbors
+    fields: [sameArea]
+    target: {table: stage, fields: [area]}
+records:
+  - {id: 1, area: 1, kind: field, linkArea: null, linkKind: null, sameArea: 1}
+  - {id: 2, area: 1, kind: boss, linkArea: 1, linkKind: field, sameArea: 1}
+  - {id: 3, area: 2, kind: field, linkArea: 1, linkKind: boss, sameArea: 1}

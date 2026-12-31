@@ -65,7 +65,7 @@ pub fn resolve(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
                     name.as_str(),
                     "memorydatabase"
                         | "databasebuilder"
-                        | "mastermemoryresolver"
+                        | "mastermemorytableformatters"
                         | "equals"
                         | "gethashcode"
                         | "gettype"

@@ -72,6 +72,9 @@ MasterDataは目的に応じて3つの形態で利用できます。
 - **Build / Publish機能の要件**:
   - 通常のデータ編集・保存に特別な環境は不要です。
   - C#コード生成およびMasterMemoryバイナリ生成（Build / Publish）を実行する場合は、環境に **[.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)** 以降がインストールされている必要があります。
+  - 生成したC#コードとバイナリを使うプロジェクトには、**[MasterMemory](https://github.com/Cysharp/MasterMemory) 4** と **[MessagePack for C#](https://github.com/Cysharp/MessagePack-CSharp) 4** が必要です。MasterMemory 3では使えません。
+  - 生成するC#コードは、C# 11以降の書き方を使います。C# 9が既定の環境（Unity 2022.3、Unity 6など）では、そのままではコンパイルできません。
+  - バイナリは圧縮していません。`new MemoryDatabase(bytes)` でそのまま読めます。
 
 > [!NOTE]
 > **未署名アプリの初回起動について**

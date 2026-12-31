@@ -16,6 +16,7 @@ import {
   defaultConfig,
 } from "./types";
 import { serialize, parseSource } from "./yaml";
+import { maxFieldKey } from "./validation";
 import { defaultValue, newRecord } from "./schema";
 import { inheritIdentity } from "./identity";
 import { mapRecords, mapTypedValue } from "./structure";
@@ -420,13 +421,21 @@ export class Session {
     let n = 1;
     while (fields.some((f) => f.name === `${prefix}${n}`)) n++;
     const name = `${prefix}${n}`;
+    const usedKeys = new Set(
+      fields.map((f) => Number(f.key ?? -1)).filter(Number.isFinite),
+    );
+    const firstKey = isMaster(source) ? 1 : 0;
+    let key = Math.max(firstKey - 1, ...usedKeys) + 1;
+    // 最大の次が上限を超えるときは、空いているいちばん小さい番号を使う。超えた番号は検証エラーになる。
+    // 経緯: move-to-mastermemory-v4 / テスト: 項目の追加は上限を超える番号を振らない
+    if (key > maxFieldKey) {
+      let free = firstKey;
+      while (free <= maxFieldKey && usedKeys.has(free)) free++;
+      if (free <= maxFieldKey) key = free;
+    }
     const field: Field = {
       ...template,
-      key:
-        Math.max(
-          isMaster(source) ? 0 : -1,
-          ...fields.map((f) => Number(f.key ?? -1)).filter(Number.isFinite),
-        ) + 1,
+      key,
       name,
       type: template?.type ?? "string",
     };

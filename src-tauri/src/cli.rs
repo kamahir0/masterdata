@@ -1,4 +1,4 @@
-use crate::build::{build_workspace, publish_build};
+use crate::build::{build_workspace, publish_build, BUILD_TARGET};
 use crate::config::{write_config, PROJECT_FILE_NAME};
 use crate::files::{
     compute_workspace_digest, load_workspace, optional_read, safe_path, save_workspace, Workspace,
@@ -10,6 +10,7 @@ use crate::operations::{
     apply_operation, find_table, format_problems, inspect_project, parse_assignments,
     query_records, split_csv, EditSession, PathStep, QueryOptions,
 };
+use crate::validation::MAX_FIELD_KEY;
 use crate::yaml::parse_structured_data;
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -1357,6 +1358,9 @@ struct LatestBuildFile {
     workspace_digest: String,
     #[serde(rename = "builtAt")]
     built_at: String,
+    /// 生成物がどのライブラリ向けか。これがない記録は、MasterMemory 3 向けに作っていた版のもの。
+    #[serde(default)]
+    target: String,
     result: BuildResult,
 }
 
@@ -1434,8 +1438,10 @@ fn check_flags(
             }
         }
     }
-    if flag_string(flags, "key").is_some_and(|s| s.parse::<i32>().is_err()) {
-        return Err("--key はInt32の整数で指定してください。".into());
+    if flag_string(flags, "key")
+        .is_some_and(|s| !s.parse::<i64>().is_ok_and(|n| (0..=MAX_FIELD_KEY).contains(&n)))
+    {
+        return Err("--key は0〜65535の整数で指定してください。".into());
     }
     Ok(())
 }
@@ -1879,6 +1885,7 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
             let latest_payload = LatestBuildFile {
                 workspace_digest: compute_workspace_digest(&project),
                 built_at: String::new(),
+                target: BUILD_TARGET.to_string(),
                 result: result.clone(),
             };
             fs::write(
@@ -1921,6 +1928,7 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
                 let latest_payload = LatestBuildFile {
                     workspace_digest: current_digest,
                     built_at: String::new(),
+                    target: BUILD_TARGET.to_string(),
                     result: res.clone(),
                 };
                 fs::write(
@@ -1943,6 +1951,13 @@ pub fn run_cli(argv: &[String], options: CliOptions) -> CliResult {
                         latest.result.profile
                     )
                     .into());
+                }
+                // ソースが同じでも、別のライブラリ向けに作った Build は配らない。使う側でコンパイルできない。
+                // 経緯: move-to-mastermemory-v4 / テスト: publish は別のライブラリ向けに作った Build を配らない
+                if latest.target != BUILD_TARGET {
+                    return Err(CommitError::from(format!(
+                        "最後のBuildは {BUILD_TARGET} 向けではありません。先に `masterdata build` を再実行するか `masterdata publish --build` を使用してください。"
+                    )));
                 }
                 if latest.workspace_digest != current_digest {
                     return Err(CommitError::from(

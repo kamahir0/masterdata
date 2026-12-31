@@ -1345,3 +1345,203 @@ test("BOM付きYAMLと設定の並び順を保ち、UTF-8でないファイル�
   assert.deepEqual(await fs.readFile(path.join(root, "sources/old/legacy.yaml")), legacy);
   assert.equal(await fs.readFile(item, "utf8"), written);
 });
+
+async function adventureWith(
+  t: { after(fn: () => Promise<void>): void },
+  fixtures: string[],
+) {
+  const root = await tempDir(t);
+  await fs.cp(path.resolve("samples/Adventure"), root, { recursive: true });
+  for (const name of fixtures)
+    await fs.copyFile(
+      path.resolve("tests/fixtures/build", name),
+      path.join(root, "sources", name),
+    );
+  return root;
+}
+
+test(
+  "Build は複合キーへの参照を MasterMemory 4 の形で生成して読み戻す",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async (t) => {
+    const root = await adventureWith(t, ["translation.yaml", "stage.yaml"]);
+    const built = await runCli(["build", "--json"], { cwd: root });
+    assert.equal(built.exitCode, 0, built.stderr || built.stdout);
+    const { result } = JSON.parse(built.stdout);
+    const read = (file: string) =>
+      fs.readFile(path.join(result.directory, file), "utf8");
+
+    const project = await read("Builder.csproj");
+    assert.match(project, /Include="MasterMemory" Version="4\.0\.0"/);
+    assert.match(project, /Include="MessagePack" Version="4\.1\.2"/);
+
+    // 複合キーは、項目を1つずつ渡す。タプルにまとめない。
+    assert.match(
+      await read("Generated/Translation.g.cs"),
+      /FindByGroupIdAndLocale\(ParentGroup\.Value, ParentLocale\);/,
+    );
+    const stage = await read("Generated/Stage.g.cs");
+    assert.match(stage, /FindByAreaAndKind\(LinkArea\.Value, LinkKind\);/);
+    assert.match(stage, /FindByArea\(SameArea\);/);
+
+    // 読み戻しは、圧縮などの指定がない MemoryDatabase で行う。
+    const program = await read("Program.cs");
+    assert.match(program, /new MemoryDatabase\(bytes\);/);
+    assert.match(
+      program,
+      /FindByGroupIdAndLocale\(expected\.GroupId, expected\.Locale\)/,
+    );
+    assert.doesNotMatch(program, /Resolver|DefaultOptions/);
+    assert.match(
+      result.log,
+      /PASS MasterMemory build \/ reload \/ every selected row/,
+    );
+  },
+);
+
+test(
+  "Build は配列と null 許容と入れ子の型を読み戻す",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async (t) => {
+    const root = await adventureWith(t, ["wrap.yaml", "shape.yaml"]);
+    const built = await runCli(["build", "--json"], { cwd: root });
+    assert.equal(built.exitCode, 0, built.stderr || built.stdout);
+    const { result } = JSON.parse(built.stdout);
+    assert.match(
+      result.log,
+      /PASS MasterMemory build \/ reload \/ every selected row/,
+    );
+    const shape = await fs.readFile(
+      path.join(result.directory, "Generated/Shape.g.cs"),
+      "utf8",
+    );
+    assert.match(shape, /\[Key\(300\)\]/);
+    assert.match(shape, /Rarity\[\] Rarities/);
+    assert.match(shape, /CombatStats\? OptStats/);
+    assert.match(shape, /Wrap\[\] Wraps/);
+  },
+);
+
+test("Rust の検証はシリアライズ番号の上限と予約した生成名を確かめる", async (t) => {
+  const { cli, file } = await cliFixture(t);
+  const problems = async () =>
+    JSON.parse((await cli("validate")).stdout).problems as {
+      code: string;
+      path: unknown[];
+      message: string;
+    }[];
+  const stats = (key: number) =>
+    `kind: type\nname: Stats\ncustom: {fields: [{name: hp, type: int}, {name: label, type: string, key: ${key}}]}\n`;
+
+  await fs.writeFile(file("stats.yaml"), stats(65535));
+  assert.deepEqual(await problems(), []);
+
+  await fs.writeFile(file("stats.yaml"), stats(65536));
+  const tooLarge = await problems();
+  assert.equal(tooLarge.length, 1, JSON.stringify(tooLarge));
+  assert.equal(tooLarge[0].code, "KEY");
+  assert.deepEqual(tooLarge[0].path, ["custom", "fields", 1, "key"]);
+  assert.match(tooLarge[0].message, /0〜65535/);
+  await fs.writeFile(file("stats.yaml"), stats(1));
+
+  // MasterMemory 4 が作るクラスの名前は使えない。作らなくなったクラスの名前は使える。
+  await fs.writeFile(
+    file("reserved.yaml"),
+    "kind: type\nname: mastermemoryTableFormatters\ncustom: {fields: []}\n",
+  );
+  const reserved = await problems();
+  assert.equal(reserved.length, 1, JSON.stringify(reserved));
+  assert.equal(reserved[0].code, "NAME");
+  await fs.writeFile(
+    file("reserved.yaml"),
+    "kind: type\nname: MasterMemoryResolver\ncustom: {fields: []}\n",
+  );
+  assert.deepEqual(await problems(), []);
+  // マスター値の名前は、別のリストで確かめている。そちらも同じ。
+  await fs.writeFile(
+    file("reserved.yaml"),
+    "kind: masterValue\ntable: MasterMemoryResolver\nkeyMode: number\nfields: []\nrecords: [{}]\n",
+  );
+  assert.deepEqual(await problems(), []);
+});
+
+test("CLI は 65535 を超えるシリアライズ番号を受け付けない", async (t) => {
+  const { cli, ok, file } = await cliFixture(t);
+  await ok("table", "create", "big", "--fields", "id:int", "--pk", "id");
+  const before = await fs.readFile(file("big.yaml"), "utf8");
+  for (const key of ["65536", "-1", "2147483648", "abc"]) {
+    const refused = await cli("table", "column", "add", "big", "extra", "int", `--key=${key}`);
+    assert.equal(refused.exitCode, 1, key);
+    assert.match(refused.stdout, /--key は0〜65535の整数で指定してください。/);
+  }
+  const tx = await runCli(["tx", "--json"], {
+    cwd: path.dirname(path.dirname(file("big.yaml"))),
+    stdin: JSON.stringify([
+      { op: "table.column.add", table: "big", name: "extra", type: "int", key: 65536 },
+    ]),
+  });
+  assert.equal(tx.exitCode, 1);
+  assert.match(tx.stdout, /key は0〜65535の整数で指定してください。/);
+  assert.equal(await fs.readFile(file("big.yaml"), "utf8"), before);
+
+  await ok("table", "column", "add", "big", "extra", "int", "--key", "65535");
+  assert.match(await fs.readFile(file("big.yaml"), "utf8"), /key: 65535/);
+
+  // 番号を指定しない追加は、最大の次（65536）ではなく、空いているいちばん小さい番号を使う。
+  const added = await ok("table", "column", "add", "big", "auto", "int");
+  assert.deepEqual(added.problems ?? [], []);
+  const fields = parseSource("big.yaml", await fs.readFile(file("big.yaml"), "utf8")).data.fields;
+  assert.deepEqual(
+    fields.map((f: any) => [f.name, Number(f.key)]),
+    [["id", 0], ["extra", 65535], ["auto", 1]],
+  );
+});
+
+test(
+  "publish は別のライブラリ向けに作った Build を配らない",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async (t) => {
+    const root = await adventureWith(t, []);
+    const built = await runCli(["build", "--json"], { cwd: root });
+    assert.equal(built.exitCode, 0, built.stderr || built.stdout);
+
+    // MasterMemory 3 向けに作っていた版は、何向けかを記録していない。
+    const latestFile = path.join(root, ".masterdata/latest-build.json");
+    const latest = JSON.parse(await fs.readFile(latestFile, "utf8"));
+    assert.equal(latest.target, "MasterMemory 4");
+    delete latest.target;
+    await fs.writeFile(latestFile, JSON.stringify(latest));
+
+    const refused = await runCli(["publish", "--json"], { cwd: root });
+    assert.equal(refused.exitCode, 1);
+    assert.match(refused.stdout, /MasterMemory 4 向けではありません/);
+    await assert.rejects(fs.stat(path.join(root, "output")));
+
+    const rebuilt = await runCli(["publish", "--build", "--json"], { cwd: root });
+    assert.equal(rebuilt.exitCode, 0, rebuilt.stderr || rebuilt.stdout);
+    assert.equal(
+      JSON.parse(await fs.readFile(latestFile, "utf8")).target,
+      "MasterMemory 4",
+    );
+    const again = await runCli(["publish", "--json"], { cwd: root });
+    assert.equal(again.exitCode, 0, again.stderr || again.stdout);
+  },
+);
+
+test(
+  "Build は文字列の ID のキーを文字コードの順で並べる",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async (t) => {
+    const root = await adventureWith(t, ["code-order.yaml"]);
+    const built = await runCli(["build", "--json"], { cwd: root });
+    assert.equal(built.exitCode, 0, built.stderr || built.stdout);
+    const { result } = JSON.parse(built.stdout);
+    assert.match(
+      await fs.readFile(
+        path.join(result.directory, "Generated/ItemCode.g.cs"),
+        "utf8",
+      ),
+      /CompareTo\(ItemCode other\) => string\.CompareOrdinal\(Value, other\.Value\);/,
+    );
+  },
+);

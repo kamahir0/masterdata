@@ -34,6 +34,8 @@ export const fingerprint = (value: Data): string =>
   JSON.stringify(value, (_, v) =>
     typeof v === "bigint" || Number.isSafeInteger(v) ? { $integer: String(v) } : v,
   );
+/** シリアライズ番号（MessagePack の `[Key]`）の上限。 */
+export const maxFieldKey = 65535;
 export function validate(input: Snapshot, profile = ""): Problem[] {
   const indices = new Map<string, number[]>();
   const masters = new Set(input.sources.filter(isMaster).map((s) => s.id));
@@ -113,7 +115,9 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
       names.set(`${source.data.kind}:${name}`, source);
       const owner = generatedName(source);
       const folded = owner.toLowerCase();
-      if (["memorydatabase", "databasebuilder", "mastermemoryresolver",
+      // mastermemorytableformatters は、MasterMemory 4 がルートの名前空間に作るクラス。同じ名前の型があると、Build がコンパイルできない。
+      // 経緯: move-to-mastermemory-v4 / テスト: TypeScript の検証はシリアライズ番号の上限と予約した生成名を確かめる
+      if (["memorydatabase", "databasebuilder", "mastermemorytableformatters",
         "mastervaluedatabase", "memorydatabasemastervalueextensions", "mastermemory.options"].includes(folded))
         add(source, [], `${source.path} の生成名「${owner}」は予約されています。`, "NAME");
       const other = generated.get(folded);
@@ -290,11 +294,13 @@ export function validate(input: Snapshot, profile = ""): Problem[] {
       names.add(field.name);
       const raw = field.key === undefined ? i : field.key;
       const key = typeof raw === "bigint" ? Number(raw) : raw;
-      if (!Number.isSafeInteger(key) || key < 0 || key > 2147483647 || keys.has(key))
+      // 上限は MessagePack for C# 4 の決まり。超えると、Build の途中で C# のコンパイルエラーになる。
+      // 経緯: move-to-mastermemory-v4 / テスト: TypeScript の検証はシリアライズ番号の上限と予約した生成名を確かめる
+      if (!Number.isSafeInteger(key) || key < 0 || key > maxFieldKey || keys.has(key))
         add(
           source,
           [...container, i, "key"],
-          "シリアライズ番号は重複しない0以上のInt32整数にしてください。",
+          "シリアライズ番号は重複しない0〜65535の整数にしてください。",
           "KEY",
         );
       keys.add(key);

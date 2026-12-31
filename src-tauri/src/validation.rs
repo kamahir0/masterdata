@@ -6,6 +6,9 @@ use crate::schema::profile_with_indices;
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
+/// シリアライズ番号（MessagePack の `[Key]`）の上限。
+pub const MAX_FIELD_KEY: i64 = 65535;
+
 pub fn int_range(primitive: &str) -> Option<(i128, i128)> {
     match primitive {
         "int" => Some((-2147483648, 2147483647)),
@@ -252,7 +255,9 @@ pub(crate) fn validate_resolved(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
                 folded.as_str(),
                 "memorydatabase"
                     | "databasebuilder"
-                    | "mastermemoryresolver"
+                    // MasterMemory 4 が、ルートの名前空間に作るクラス。同じ名前の型があると、Build がコンパイルできない。
+                    // 経緯: move-to-mastermemory-v4 / テスト: Rust の検証はシリアライズ番号の上限と予約した生成名を確かめる
+                    | "mastermemorytableformatters"
                     | "mastervaluedatabase"
                     | "memorydatabasemastervalueextensions"
                     | "mastermemory.options"
@@ -582,11 +587,13 @@ pub(crate) fn validate_resolved(input: &Snapshot) -> (Snapshot, Vec<Problem>) {
             let mut key_path = container.clone();
             key_path.push(PathKey::from(i));
             key_path.push(PathKey::from("key"));
-            if key < 0 || field_keys.contains(&key) {
+            // 上限は MessagePack for C# 4 の決まり。超えると、Build の途中で C# のコンパイルエラーになる。
+            // 経緯: move-to-mastermemory-v4 / テスト: Rust の検証はシリアライズ番号の上限と予約した生成名を確かめる
+            if !(0..=MAX_FIELD_KEY).contains(&key) || field_keys.contains(&key) {
                 add(
                     source,
                     key_path,
-                    "シリアライズ番号は重複しない0以上のInt32整数にしてください。".to_string(),
+                    "シリアライズ番号は重複しない0〜65535の整数にしてください。".to_string(),
                     "KEY",
                 );
             }
@@ -1271,7 +1278,7 @@ mod tests {
             "MemoryDatabase",
             "mastervaluedatabase",
             "DatabaseBuilder",
-            "MasterMemoryResolver",
+            "MasterMemoryTableFormatters",
             "MemoryDatabaseMasterValueExtensions",
             "class",
         ] {
@@ -1327,6 +1334,7 @@ mod tests {
             "abc",
             "1.5",
             "-1",
+            "65536",
             "2147483648",
             "18446744073709551616",
             "null",
@@ -1334,7 +1342,7 @@ mod tests {
             let errors = diagnose(&[&format!("kind: type\nname: Stats\ncustom: {{fields: [{{name: hp, type: int, key: {key}}}]}}")]);
             assert!(errors.iter().any(|p| p.code == "KEY"), "{key}: {errors:?}");
         }
-        assert!(diagnose(&["kind: type\nname: Stats\ncustom: {fields: [{name: hp, type: int}, {name: label, type: string, key: 2147483647}]}"]).is_empty());
+        assert!(diagnose(&["kind: type\nname: Stats\ncustom: {fields: [{name: hp, type: int}, {name: label, type: string, key: 65535}]}"]).is_empty());
     }
 
     #[test]

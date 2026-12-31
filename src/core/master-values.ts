@@ -177,7 +177,7 @@ export function resolveMasterValues(input: Snapshot) {
   const reservedMasterNames = new Set([
     "memorydatabase",
     "databasebuilder",
-    "mastermemoryresolver",
+    "mastermemorytableformatters",
     "equals",
     "gethashcode",
     "gettype",

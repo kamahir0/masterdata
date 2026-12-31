@@ -251,3 +251,84 @@ test("desktop Publish recovers other outputs after a concurrent edit and cleans 
   assert.deepEqual(await fs.readdir(out), ["B.g.cs"]);
   assert.equal(await fs.readFile(path.join(out, "B.g.cs"), "utf8"), "external");
 });
+
+test(
+  "テスト用の Build も複合キーへの参照を MasterMemory 4 の形で生成して読み戻す",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "masterdata-v4-"));
+    try {
+      await fs.cp(path.resolve("samples/Adventure"), root, { recursive: true });
+      for (const name of ["translation.yaml", "stage.yaml"])
+        await fs.copyFile(
+          path.resolve("tests/fixtures/build", name),
+          path.join(root, "sources", name),
+        );
+      const { workspace, project } = await loadWorkspace(
+        path.join(root, "masterdata.toml"),
+      );
+      const result = await buildWorkspace(workspace, project.snapshot, "", 1);
+      const read = (file: string) =>
+        fs.readFile(path.join(result.directory, file), "utf8");
+
+      const builder = await read("Builder.csproj");
+      assert.match(builder, /Include="MasterMemory" Version="4\.0\.0"/);
+      assert.match(builder, /Include="MessagePack" Version="4\.1\.2"/);
+
+      // 複合キーは、項目を1つずつ渡す。タプルにまとめない。
+      assert.match(
+        await read("Generated/Translation.g.cs"),
+        /FindByGroupIdAndLocale\(ParentGroup\.Value, ParentLocale\);/,
+      );
+      const stage = await read("Generated/Stage.g.cs");
+      assert.match(stage, /FindByAreaAndKind\(LinkArea\.Value, LinkKind\);/);
+      assert.match(stage, /FindByArea\(SameArea\);/);
+
+      const program = await read("Program.cs");
+      assert.match(program, /new MemoryDatabase\(bytes\);/);
+      assert.match(
+        program,
+        /FindByGroupIdAndLocale\(expected\.GroupId, expected\.Locale\)/,
+      );
+      assert.doesNotMatch(program, /Resolver|DefaultOptions/);
+      assert.match(
+        result.log,
+        /PASS MasterMemory build \/ reload \/ every selected row/,
+      );
+    } finally {
+      await fs.rm(root, { recursive: true });
+    }
+  },
+);
+
+test(
+  "テスト用の Build も文字列の ID のキーを文字コードの順で並べる",
+  { timeout: 180000, skip: !!process.env.SKIP_NATIVE_BUILD },
+  async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), "masterdata-v4-"));
+    try {
+      await fs.cp(path.resolve("samples/Adventure"), root, { recursive: true });
+      await fs.copyFile(
+        path.resolve("tests/fixtures/build/code-order.yaml"),
+        path.join(root, "sources/code-order.yaml"),
+      );
+      const { workspace, project } = await loadWorkspace(
+        path.join(root, "masterdata.toml"),
+      );
+      const result = await buildWorkspace(workspace, project.snapshot, "", 1);
+      assert.match(
+        result.log,
+        /PASS MasterMemory build \/ reload \/ every selected row/,
+      );
+      assert.match(
+        await fs.readFile(
+          path.join(result.directory, "Generated/ItemCode.g.cs"),
+          "utf8",
+        ),
+        /CompareTo\(ItemCode other\) => string\.CompareOrdinal\(Value, other\.Value\);/,
+      );
+    } finally {
+      await fs.rm(root, { recursive: true });
+    }
+  },
+);

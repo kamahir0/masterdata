@@ -152,8 +152,15 @@ export function generate(snapshot: Snapshot): {
       code += `${kind === "flags" ? "[System.Flags]\n" : ""}public enum ${name} : ${d.underlying ?? "int"} {\n${d.members.map((m: any) => `  ${m.name} = ${String(m.value)}${d.underlying === "ulong" ? "UL" : d.underlying === "uint" ? "U" : d.underlying === "long" ? "L" : ""}`).join(",\n")}\n}\n`;
     } else if (kind === "custom")
       code += `[MessagePackObject]\npublic partial struct ${name} {\n  public ${name}() {}\n${props(fieldsOf(source))}\n}\n`;
-    else
-      code += `[MessagePackObject]\npublic readonly partial struct ${name} : System.IEquatable<${name}>, System.IComparable<${name}> {\n  [Key(0)] public ${base(d.underlying)} Value { get; }\n  [SerializationConstructor] public ${name}(${base(d.underlying)} value) { Value = value; }\n  public bool Equals(${name} other) => System.Collections.Generic.EqualityComparer<${base(d.underlying)}>.Default.Equals(Value, other.Value);\n  public int CompareTo(${name} other) => System.Collections.Generic.Comparer<${base(d.underlying)}>.Default.Compare(Value, other.Value);\n  public override bool Equals(object? obj) => obj is ${name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<${base(d.underlying)}>.Default.GetHashCode(Value);\n  public override string ToString() => ${d.underlying === "string" ? "Value" : "Value.ToString()"} ?? "";\n}\n`;
+    else {
+      // 文字列は文字コードの順で比べる。既定の比べ方はカルチャで変わり、Build した環境と使う環境でキーの並びがずれる。
+      // 経緯: move-to-mastermemory-v4 / テスト: テスト用の Build も文字列の ID のキーを文字コードの順で並べる
+      const compare =
+        d.underlying === "string"
+          ? "string.CompareOrdinal(Value, other.Value)"
+          : `System.Collections.Generic.Comparer<${base(d.underlying)}>.Default.Compare(Value, other.Value)`;
+      code += `[MessagePackObject]\npublic readonly partial struct ${name} : System.IEquatable<${name}>, System.IComparable<${name}> {\n  [Key(0)] public ${base(d.underlying)} Value { get; }\n  [SerializationConstructor] public ${name}(${base(d.underlying)} value) { Value = value; }\n  public bool Equals(${name} other) => System.Collections.Generic.EqualityComparer<${base(d.underlying)}>.Default.Equals(Value, other.Value);\n  public int CompareTo(${name} other) => ${compare};\n  public override bool Equals(object? obj) => obj is ${name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<${base(d.underlying)}>.Default.GetHashCode(Value);\n  public override string ToString() => ${d.underlying === "string" ? "Value" : "Value.ToString()"} ?? "";\n}\n`;
+    }
     emit(`${name}.g.cs`, code);
   }
   for (const table of allTables) {
@@ -182,8 +189,10 @@ export function generate(snapshot: Snapshot): {
           ? `${prop}.Value`
           : prop;
       });
-      const tuple = args.length === 1 ? args[0] : `(${args.join(", ")})`;
-      helpers += `\n  public ${ret} ${reference.csharpName || `Get${publicName(reference.name)}`}(global::${ns.root}.MemoryDatabase database) {\n${optional ? `    if (${reference.fields.map((n: string) => `${propertyName(n, table)} is null`).join(" && ")}) return ${targetKey?.nonUnique ? `${ret}.Empty` : "null"};\n` : ""}    return database.${className(target)}Table.FindBy${reference.target.fields.map(publicName).join("And")}(${tuple});\n  }\n`;
+      // 複合キーは、タプルにまとめずに項目を1つずつ渡す。MasterMemory 4 はタプルを受け取らない。
+      // 経緯: move-to-mastermemory-v4 / テスト: テスト用の Build も複合キーへの参照を MasterMemory 4 の形で生成して読み戻す
+      const argumentList = args.join(", ");
+      helpers += `\n  public ${ret} ${reference.csharpName || `Get${publicName(reference.name)}`}(global::${ns.root}.MemoryDatabase database) {\n${optional ? `    if (${reference.fields.map((n: string) => `${propertyName(n, table)} is null`).join(" && ")}) return ${targetKey?.nonUnique ? `${ret}.Empty` : "null"};\n` : ""}    return database.${className(target)}Table.FindBy${reference.target.fields.map(publicName).join("And")}(${argumentList});\n  }\n`;
     }
     emit(
       `${name}.g.cs`,
@@ -241,11 +250,10 @@ export function generate(snapshot: Snapshot): {
   for (const table of allTables) {
     const name = className(table);
     const keys = table.source.data.primaryKey.fields;
-    const tuple =
-      keys.length === 1
-        ? `expected.${publicName(keys[0])}`
-        : `(${keys.map((k: string) => `expected.${publicName(k)}`).join(", ")})`;
-    body += `if (database.${name}Table.Count != rows${name}.Count) throw new Exception("Reload count differs");\nforeach (var expected in rows${name}) { var actual = database.${name}Table.FindBy${keys.map(publicName).join("And")}(${tuple}); if (!MessagePackSerializer.Serialize(expected).SequenceEqual(MessagePackSerializer.Serialize(actual))) throw new Exception("Reload values differ"); }\n`;
+    const argumentList = keys
+      .map((k: string) => `expected.${publicName(k)}`)
+      .join(", ");
+    body += `if (database.${name}Table.Count != rows${name}.Count) throw new Exception("Reload count differs");\nforeach (var expected in rows${name}) { var actual = database.${name}Table.FindBy${keys.map(publicName).join("And")}(${argumentList}); if (!MessagePackSerializer.Serialize(expected).SequenceEqual(MessagePackSerializer.Serialize(actual))) throw new Exception("Reload values differ"); }\n`;
     if (masterNames.has(table.name))
       body += `if (!MessagePackSerializer.Serialize(rows${name}[0]).SequenceEqual(MessagePackSerializer.Serialize(database.MasterValues().${name}))) throw new Exception("MasterValue extension property differs");\n`;
   }
@@ -256,7 +264,7 @@ export function generate(snapshot: Snapshot): {
     "MasterMemory.Options.g.cs",
     `// <auto-generated/>\n// Generated by MasterData. Do not edit.\nusing MasterMemory;\n${options}\n`,
   );
-  const program = `using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing MessagePack.Resolvers;\nusing ${ns.root};\nMessagePackSerializer.DefaultOptions = MessagePackSerializerOptions.Standard.WithResolver(CompositeResolver.Create(MasterMemoryResolver.Instance, StandardResolver.Instance));\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n${body}`;
+  const program = `using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing ${ns.root};\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n${body}`;
   const dataset = Object.fromEntries(
     allTables.map((t) => [
       t.name,
@@ -349,7 +357,7 @@ export async function buildWorkspace(
   await fs.writeFile(path.join(directory, "input.json"), generated.input);
   await fs.writeFile(
     path.join(directory, "Builder.csproj"),
-    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>${ns.root}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>`,
+    `<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>${ns.root}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="4.0.0"/><PackageReference Include="MessagePack" Version="4.1.2"/></ItemGroup></Project>`,
   );
   let log = await run(directory, [
     "build",

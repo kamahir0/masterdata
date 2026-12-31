@@ -5,7 +5,7 @@ use crate::model::{
 use crate::schema::{
     default_value, flags_change, map_records, map_typed_value, primitive_of, RecordAllocator,
 };
-use crate::validation::validate;
+use crate::validation::{validate, MAX_FIELD_KEY};
 use crate::yaml::{parse_structured_data, serialize};
 use indexmap::IndexMap;
 use regex::Regex;
@@ -2141,13 +2141,20 @@ pub fn query_records(
 }
 
 fn next_field_key(fields: &[Field]) -> i64 {
-    fields
+    let used: HashSet<i64> = fields
         .iter()
         .enumerate()
         .map(|(i, f)| f.key.unwrap_or(i as i64))
-        .max()
-        .unwrap_or(-1)
-        + 1
+        .collect();
+    let next = used.iter().copied().max().unwrap_or(-1) + 1;
+    if next <= MAX_FIELD_KEY {
+        return next;
+    }
+    // 最大の次が上限を超えるときは、空いているいちばん小さい番号を使う。超えた番号は検証エラーになる。
+    // 経緯: move-to-mastermemory-v4 / テスト: CLI は 65535 を超えるシリアライズ番号を受け付けない
+    (0..=MAX_FIELD_KEY)
+        .find(|k| !used.contains(k))
+        .unwrap_or(next)
 }
 
 fn ensure_unique_source_path(snapshot: &Snapshot, path: &str) -> Result<(), String> {
@@ -2269,9 +2276,9 @@ pub fn apply_operation(session: &mut EditSession, op: &Data) -> Result<Data, Str
         ) {
             if field
                 .get("key")
-                .is_some_and(|k| k.as_i128().and_then(|n| i32::try_from(n).ok()).is_none())
+                .is_some_and(|k| !k.as_i128().is_some_and(|n| (0..=MAX_FIELD_KEY as i128).contains(&n)))
             {
-                return Err("key はInt32の整数で指定してください。".into());
+                return Err("key は0〜65535の整数で指定してください。".into());
             }
         }
     }

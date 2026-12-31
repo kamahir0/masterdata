@@ -914,3 +914,60 @@ test("session checks Windows reserved names/extensions and allows single-file sa
     await fs.rm(root, { recursive: true });
   }
 });
+test("TypeScript の検証はシリアライズ番号の上限と予約した生成名を確かめる", () => {
+  const problems = (...texts: string[]) =>
+    validate({
+      config: defaultConfig(),
+      folders: [],
+      sources: texts.map((text, i) => parseSource(`file${i}.yaml`, text)),
+    });
+  const stats = (key: number) =>
+    `kind: type\nname: Stats\ncustom: {fields: [{name: hp, type: int}, {name: label, type: string, key: ${key}}]}\n`;
+
+  assert.deepEqual(problems(stats(65535)), []);
+  const tooLarge = problems(stats(65536));
+  assert.equal(tooLarge.length, 1, JSON.stringify(tooLarge));
+  assert.equal(tooLarge[0].code, "KEY");
+  assert.deepEqual(tooLarge[0].path, ["custom", "fields", 1, "key"]);
+  assert.match(tooLarge[0].message, /0〜65535/);
+
+  // MasterMemory 4 が作るクラスの名前は使えない。作らなくなったクラスの名前は使える。
+  const reserved = problems(
+    "kind: type\nname: mastermemoryTableFormatters\ncustom: {fields: []}\n",
+  );
+  assert.equal(reserved.length, 1, JSON.stringify(reserved));
+  assert.equal(reserved[0].code, "NAME");
+  assert.deepEqual(
+    problems("kind: type\nname: MasterMemoryResolver\ncustom: {fields: []}\n"),
+    [],
+  );
+  // マスター値の名前は、別のリストで確かめている。そちらも同じ。
+  assert.deepEqual(
+    problems(
+      "kind: masterValue\ntable: MasterMemoryResolver\nkeyMode: number\nfields: []\nrecords: [{}]\n",
+    ),
+    [],
+  );
+});
+test("項目の追加は上限を超える番号を振らない", async () => {
+  const { project, root } = await sample();
+  try {
+    const s = new Session();
+    s.load(project);
+    // CombatStats の番号は 0 から 3。
+    const custom = s.state.snapshot.sources.find(
+      (f) => f.data?.name === "CombatStats",
+    )!;
+    assert.equal(s.addField(custom.id).key, 4);
+    s.update(custom.id, ["custom", "fields", 4, "key"], 65535);
+    // 最大の次は 65536 で上限を超えるので、空いているいちばん小さい番号を使う。
+    assert.equal(s.addField(custom.id).key, 4);
+    assert.equal(s.addField(custom.id).key, 5);
+    assert.deepEqual(
+      validate(s.state.snapshot).filter((p) => p.code === "KEY"),
+      [],
+    );
+  } finally {
+    await fs.rm(root, { recursive: true });
+  }
+});

@@ -12,6 +12,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+/// 生成物がどのライブラリ向けか。メジャーの版を変えたら、ここも変える。古い Build を Publish させないために記録する。
+pub const BUILD_TARGET: &str = "MasterMemory 4";
+
 pub fn dotnet_executable() -> Result<PathBuf, String> {
     dotnet_executable_with_env(
         std::env::var("PATH").ok().as_deref(),
@@ -300,8 +303,15 @@ fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedB
             } else {
                 "Value.ToString()"
             };
+            // 文字列は文字コードの順で比べる。既定の比べ方はカルチャで変わり、Build した環境と使う環境でキーの並びがずれる。
+            // 経緯: move-to-mastermemory-v4 / テスト: Build は文字列の ID のキーを文字コードの順で並べる
+            let compare = if underlying == "string" {
+                "string.CompareOrdinal(Value, other.Value)".to_string()
+            } else {
+                format!("System.Collections.Generic.Comparer<{bt}>.Default.Compare(Value, other.Value)")
+            };
             code.push_str(&format!(
-                "[MessagePackObject]\npublic readonly partial struct {name} : System.IEquatable<{name}>, System.IComparable<{name}> {{\n  [Key(0)] public {bt} Value {{ get; }}\n  [SerializationConstructor] public {name}({bt} value) {{ Value = value; }}\n  public bool Equals({name} other) => System.Collections.Generic.EqualityComparer<{bt}>.Default.Equals(Value, other.Value);\n  public int CompareTo({name} other) => System.Collections.Generic.Comparer<{bt}>.Default.Compare(Value, other.Value);\n  public override bool Equals(object? obj) => obj is {name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<{bt}>.Default.GetHashCode(Value);\n  public override string ToString() => {display} ?? \"\";\n}}\n"
+                "[MessagePackObject]\npublic readonly partial struct {name} : System.IEquatable<{name}>, System.IComparable<{name}> {{\n  [Key(0)] public {bt} Value {{ get; }}\n  [SerializationConstructor] public {name}({bt} value) {{ Value = value; }}\n  public bool Equals({name} other) => System.Collections.Generic.EqualityComparer<{bt}>.Default.Equals(Value, other.Value);\n  public int CompareTo({name} other) => {compare};\n  public override bool Equals(object? obj) => obj is {name} other && Equals(other);\n  public override int GetHashCode() => System.Collections.Generic.EqualityComparer<{bt}>.Default.GetHashCode(Value);\n  public override string ToString() => {display} ?? \"\";\n}}\n"
             ));
         }
         emit(format!("{name}.g.cs"), code)?;
@@ -394,11 +404,9 @@ fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedB
                         }
                     })
                     .collect();
-                let tuple = if args.len() == 1 {
-                    args[0].clone()
-                } else {
-                    format!("({})", args.join(", "))
-                };
+                // 複合キーは、タプルにまとめずに項目を1つずつ渡す。MasterMemory 4 はタプルを受け取らない。
+                // 経緯: move-to-mastermemory-v4 / テスト: Build は複合キーへの参照を MasterMemory 4 の形で生成して読み戻す
+                let arguments = args.join(", ");
                 let ref_name = reference
                     .get("name")
                     .and_then(|v| v.as_str())
@@ -430,7 +438,7 @@ fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedB
                     .collect::<Vec<_>>()
                     .join("And");
                 helpers.push_str(&format!(
-                    "\n  public {ret} {method_name}(global::{root}.MemoryDatabase database) {{\n{null_guard}    return database.{}Table.FindBy{find_by}({tuple});\n  }}\n",
+                    "\n  public {ret} {method_name}(global::{root}.MemoryDatabase database) {{\n{null_guard}    return database.{}Table.FindBy{find_by}({arguments});\n  }}\n",
                     class_name(target)
                 ));
             }
@@ -569,24 +577,18 @@ fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedB
             .and_then(|v| v.as_array())
             .map(|a| a.iter().map(|x| x.text()).collect())
             .unwrap_or_default();
-        let tuple = if keys.len() == 1 {
-            format!("expected.{}", public_name(&keys[0]))
-        } else {
-            format!(
-                "({})",
-                keys.iter()
-                    .map(|k| format!("expected.{}", public_name(k)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        };
+        let arguments = keys
+            .iter()
+            .map(|k| format!("expected.{}", public_name(k)))
+            .collect::<Vec<_>>()
+            .join(", ");
         let find_by = keys
             .iter()
             .map(|k| public_name(k))
             .collect::<Vec<_>>()
             .join("And");
         body.push_str(&format!(
-            "if (database.{name}Table.Count != rows{name}.Count) throw new Exception(\"Reload count differs\");\nforeach (var expected in rows{name}) {{ var actual = database.{name}Table.FindBy{find_by}({tuple}); if (!MessagePackSerializer.Serialize(expected).SequenceEqual(MessagePackSerializer.Serialize(actual))) throw new Exception(\"Reload values differ\"); }}\n"
+            "if (database.{name}Table.Count != rows{name}.Count) throw new Exception(\"Reload count differs\");\nforeach (var expected in rows{name}) {{ var actual = database.{name}Table.FindBy{find_by}({arguments}); if (!MessagePackSerializer.Serialize(expected).SequenceEqual(MessagePackSerializer.Serialize(actual))) throw new Exception(\"Reload values differ\"); }}\n"
         ));
         if master_ids.contains(&table.source.id) {
             body.push_str(&format!(
@@ -602,7 +604,7 @@ fn generate_resolved(input: &Snapshot, snapshot: &Snapshot) -> Result<GeneratedB
         format!("// <auto-generated/>\n// Generated by MasterData. Do not edit.\nusing MasterMemory;\n{options}\n"),
     )?;
     let program = format!(
-        "using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing MessagePack.Resolvers;\nusing {root};\nMessagePackSerializer.DefaultOptions = MessagePackSerializerOptions.Standard.WithResolver(CompositeResolver.Create(MasterMemoryResolver.Instance, StandardResolver.Instance));\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n{body}"
+        "using System;\nusing System.IO;\nusing System.Linq;\nusing System.Collections.Generic;\nusing System.Text.Json;\nusing MasterMemory;\nusing MessagePack;\nusing {root};\nusing var document = JsonDocument.Parse(File.ReadAllText(args[0]));\nvar builder = new DatabaseBuilder();\n{body}"
     );
 
     let mut dataset = serde_json::Map::new();
@@ -706,7 +708,7 @@ pub fn build_workspace(
     fs::write(directory.join("input.json"), &generated.input).map_err(|e| e.to_string())?;
     fs::write(
         directory.join("Builder.csproj"),
-        format!(r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>{}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="3.0.4"/><PackageReference Include="MessagePack" Version="3.1.11"/></ItemGroup></Project>"#, snapshot.config.namespaces.clone().unwrap_or_default().root),
+        format!(r#"<Project Sdk="Microsoft.NET.Sdk"><PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net8.0</TargetFramework><Nullable>enable</Nullable><LangVersion>12</LangVersion><RollForward>Major</RollForward><RootNamespace>{}</RootNamespace></PropertyGroup><ItemGroup><PackageReference Include="MasterMemory" Version="4.0.0"/><PackageReference Include="MessagePack" Version="4.1.2"/></ItemGroup></Project>"#, snapshot.config.namespaces.clone().unwrap_or_default().root),
     )
     .map_err(|e| e.to_string())?;
 

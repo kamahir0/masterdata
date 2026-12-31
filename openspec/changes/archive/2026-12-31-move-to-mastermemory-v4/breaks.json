@@ -1,0 +1,79 @@
+[
+  {
+    "file": "src-tauri/src/build.rs",
+    "from": "let arguments = args.join(\", \");",
+    "to": "let arguments = if args.len() == 1 { args[0].clone() } else { format!(\"({})\", args.join(\", \")) };",
+    "test": "Build は複合キーへの参照を MasterMemory 4 の形で生成して読み戻す",
+    "confirmed": "0ff06aa7eae8"
+  },
+  {
+    "file": "desktop/build.ts",
+    "from": "const argumentList = args.join(\", \");",
+    "to": "const argumentList = args.length === 1 ? args[0] : `(${args.join(\", \")})`;",
+    "test": "テスト用の Build も複合キーへの参照を MasterMemory 4 の形で生成して読み戻す",
+    "confirmed": "efac75bcfb52"
+  },
+  {
+    "file": "src-tauri/src/validation.rs",
+    "from": "if !(0..=MAX_FIELD_KEY).contains(&key) || field_keys.contains(&key) {",
+    "to": "if key < 0 || field_keys.contains(&key) {",
+    "test": "Rust の検証はシリアライズ番号の上限と予約した生成名を確かめる",
+    "confirmed": "da46c099fad3"
+  },
+  {
+    "file": "src-tauri/src/validation.rs",
+    "from": "| \"mastermemorytableformatters\"",
+    "to": "| \"mastermemoryresolver\"",
+    "test": "Rust の検証はシリアライズ番号の上限と予約した生成名を確かめる",
+    "confirmed": "974e48dec1f1"
+  },
+  {
+    "file": "src/core/validation.ts",
+    "from": "key > maxFieldKey ||",
+    "to": "key > 2147483647 ||",
+    "test": "TypeScript の検証はシリアライズ番号の上限と予約した生成名を確かめる",
+    "confirmed": "7e0ad209a90c"
+  },
+  {
+    "file": "src/core/validation.ts",
+    "from": "\"databasebuilder\", \"mastermemorytableformatters\",",
+    "to": "\"databasebuilder\", \"mastermemoryresolver\",",
+    "test": "TypeScript の検証はシリアライズ番号の上限と予約した生成名を確かめる",
+    "confirmed": "c48757c01d23"
+  },
+  {
+    "file": "src-tauri/src/build.rs",
+    "from": "let compare = if underlying == \"string\" {",
+    "to": "let compare = if underlying == \"\" {",
+    "test": "Build は文字列の ID のキーを文字コードの順で並べる",
+    "confirmed": "db88952c1fcc"
+  },
+  {
+    "file": "desktop/build.ts",
+    "from": "d.underlying === \"string\"\n          ? \"string.CompareOrdinal(Value, other.Value)\"",
+    "to": "d.underlying === \"\"\n          ? \"string.CompareOrdinal(Value, other.Value)\"",
+    "test": "テスト用の Build も文字列の ID のキーを文字コードの順で並べる",
+    "confirmed": "9cbefd9029bb"
+  },
+  {
+    "file": "src-tauri/src/cli.rs",
+    "from": "if latest.target != BUILD_TARGET {",
+    "to": "if false {",
+    "test": "publish は別のライブラリ向けに作った Build を配らない",
+    "confirmed": "605f19495b58"
+  },
+  {
+    "file": "src-tauri/src/operations.rs",
+    "from": "    if next <= MAX_FIELD_KEY {\n        return next;\n    }",
+    "to": "    if next <= i64::MAX {\n        return next;\n    }",
+    "test": "CLI は 65535 を超えるシリアライズ番号を受け付けない",
+    "confirmed": "60237f2fdbb9"
+  },
+  {
+    "file": "src/core/session.ts",
+    "from": "if (key > maxFieldKey) {",
+    "to": "if (key > Infinity) {",
+    "test": "項目の追加は上限を超える番号を振らない",
+    "confirmed": "02f2a569b1d8"
+  }
+]
